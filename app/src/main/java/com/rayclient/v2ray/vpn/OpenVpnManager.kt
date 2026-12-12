@@ -6,30 +6,73 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import com.rayclient.v2ray.model.V2RayConfig
-import de.blinkt.openvpn.VpnProfile
-import de.blinkt.openvpn.core.ConfigParser
-import de.blinkt.openvpn.core.ConnectionStatus
-import de.blinkt.openvpn.core.IOpenVPNServiceInternal
-import de.blinkt.openvpn.core.OpenVPNService
-import de.blinkt.openvpn.core.ProfileManager
-import de.blinkt.openvpn.core.VPNLaunchHelper
-import de.blinkt.openvpn.core.VpnStatus
+import java.io.Reader
 import java.io.StringReader
+import java.lang.reflect.Proxy
 
 object OpenVpnManager {
 
     private var listenersRegistered = false
     private var appContext: Context? = null
-    private var lastTxBytes = 0L
-    private var lastRxBytes = 0L
     private var currentRemark = "OpenVPN Server"
 
-    private val stateListener = VpnStatus.StateListener { _, logMessage, _, level, _ ->
-        val ctx = appContext ?: return@StateListener
-        if (V2RayVpnService.activeEngine.value != "OPENVPN") return@StateListener
+    @Synchronized
+    private fun ensureListeners(context: Context) {
+        appContext = context.applicationContext
+        if (listenersRegistered) return
+        try {
+            val vpnStatusCls = Class.forName("de.blinkt.openvpn.core.VpnStatus")
+            val stateListenerCls = Class.forName("de.blinkt.openvpn.core.VpnStatus\$StateListener")
+            val byteListenerCls = Class.forName("de.blinkt.openvpn.core.VpnStatus\$ByteCountListener")
 
-        when (level) {
-            ConnectionStatus.LEVEL_CONNECTED -> {
+            val stateProxy = Proxy.newProxyInstance(
+                stateListenerCls.classLoader,
+                arrayOf(stateListenerCls)
+            ) { _, method, args ->
+                if (method.name == "updateState" && args != null && args.size >= 4) {
+                    val logMessage = args[1] as? String
+                    val levelName = args[3]?.toString() ?: ""
+                    handleStateUpdate(levelName, logMessage)
+                }
+                null
+            }
+
+            val byteProxy = Proxy.newProxyInstance(
+                byteListenerCls.classLoader,
+                arrayOf(byteListenerCls)
+            ) { _, method, args ->
+                if (method.name == "updateByteCount" && args != null && args.size >= 4) {
+                    val inBytes = (args[0] as? Number)?.toLong() ?: 0L
+                    val outBytes = (args[1] as? Number)?.toLong() ?: 0L
+                    val diffIn = (args[2] as? Number)?.toLong() ?: 0L
+                    val diffOut = (args[3] as? Number)?.toLong() ?: 0L
+                    if (V2RayVpnService.activeEngine.value == "OPENVPN") {
+                        V2RayVpnService.updateExternalTraffic(
+                            TrafficStats(
+                                txBytes = outBytes,
+                                rxBytes = inBytes,
+                                txSpeedBps = diffOut.coerceAtLeast(0L),
+                                rxSpeedBps = diffIn.coerceAtLeast(0L)
+                            )
+                        )
+                    }
+                }
+                null
+            }
+
+            vpnStatusCls.getMethod("addStateListener", stateListenerCls).invoke(null, stateProxy)
+            vpnStatusCls.getMethod("addByteCountListener", byteListenerCls).invoke(null, byteProxy)
+            listenersRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun handleStateUpdate(levelName: String, logMessage: String?) {
+        val ctx = appContext ?: return
+        if (V2RayVpnService.activeEngine.value != "OPENVPN") return
+
+        when (levelName) {
+            "LEVEL_CONNECTED" -> {
                 val now = if (V2RayVpnService.connectedSinceMs.value > 0L) {
                     V2RayVpnService.connectedSinceMs.value
                 } else {
@@ -44,10 +87,10 @@ object OpenVpnManager {
                 )
                 V2RayVpnService.updateExternalQuality(ConnectionQuality.GOOD, null)
             }
-            ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED,
-            ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
-            ConnectionStatus.LEVEL_START,
-            ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> {
+            "LEVEL_CONNECTING_SERVER_REPLIED",
+            "LEVEL_CONNECTING_NO_SERVER_REPLY_YET",
+            "LEVEL_START",
+            "LEVEL_WAITING_FOR_USER_INPUT" -> {
                 V2RayVpnService.updateExternalState(
                     context = ctx,
                     state = VpnState.CONNECTING,
@@ -56,7 +99,7 @@ object OpenVpnManager {
                     connectedSince = 0L
                 )
             }
-            ConnectionStatus.LEVEL_AUTH_FAILED -> {
+            "LEVEL_AUTH_FAILED" -> {
                 V2RayVpnService.updateExternalState(
                     context = ctx,
                     state = VpnState.ERROR,
@@ -65,8 +108,8 @@ object OpenVpnManager {
                     connectedSince = 0L
                 )
             }
-            ConnectionStatus.LEVEL_NOTCONNECTED,
-            ConnectionStatus.LEVEL_NONETWORK -> {
+            "LEVEL_NOTCONNECTED",
+            "LEVEL_NONETWORK" -> {
                 if (V2RayVpnService.vpnState.value != VpnState.ERROR) {
                     V2RayVpnService.updateExternalState(
                         context = ctx,
@@ -79,31 +122,6 @@ object OpenVpnManager {
                 V2RayVpnService.updateExternalTraffic(TrafficStats())
                 V2RayVpnService.updateExternalQuality(ConnectionQuality.IDLE, null)
             }
-            else -> {}
-        }
-    }
-
-    private val byteCountListener = VpnStatus.ByteCountListener { inBytes, outBytes, diffInBytes, diffOutBytes ->
-        if (V2RayVpnService.activeEngine.value != "OPENVPN") return@ByteCountListener
-        lastRxBytes = inBytes
-        lastTxBytes = outBytes
-        V2RayVpnService.updateExternalTraffic(
-            TrafficStats(
-                txBytes = outBytes,
-                rxBytes = inBytes,
-                txSpeedBps = diffOutBytes.coerceAtLeast(0L),
-                rxSpeedBps = diffInBytes.coerceAtLeast(0L)
-            )
-        )
-    }
-
-    @Synchronized
-    private fun ensureListeners(context: Context) {
-        appContext = context.applicationContext
-        if (!listenersRegistered) {
-            VpnStatus.addStateListener(stateListener)
-            VpnStatus.addByteCountListener(byteCountListener)
-            listenersRegistered = true
         }
     }
 
@@ -122,8 +140,6 @@ object OpenVpnManager {
         }
 
         currentRemark = config.remark
-        lastTxBytes = 0L
-        lastRxBytes = 0L
         V2RayVpnService.setActiveEngine("OPENVPN")
         V2RayVpnService.updateExternalState(
             context = context,
@@ -135,61 +151,78 @@ object OpenVpnManager {
         V2RayVpnService.updateExternalQuality(ConnectionQuality.IDLE, null)
 
         try {
-            val cp = ConfigParser()
-            cp.parseConfig(StringReader(ovpnText))
-            val profile: VpnProfile = cp.convertProfile()
-            profile.mName = config.remark
-            profile.mProfileCreator = context.packageName
+            val parserCls = Class.forName("de.blinkt.openvpn.core.ConfigParser")
+            val cp = parserCls.getDeclaredConstructor().newInstance()
+            parserCls.getMethod("parseConfig", Reader::class.java).invoke(cp, StringReader(ovpnText))
+            val profile = parserCls.getMethod("convertProfile").invoke(cp)
+                ?: throw IllegalStateException("Failed to convert OpenVPN profile")
+
+            val profileCls = profile.javaClass
+            runCatching { profileCls.getField("mName").set(profile, config.remark) }
+            runCatching { profileCls.getField("mProfileCreator").set(profile, context.packageName) }
             if (config.ovpnUsername.isNotBlank()) {
-                profile.mUsername = config.ovpnUsername
+                runCatching { profileCls.getField("mUsername").set(profile, config.ovpnUsername) }
             }
             if (config.ovpnPassword.isNotBlank()) {
-                profile.mPassword = config.ovpnPassword
+                runCatching { profileCls.getField("mPassword").set(profile, config.ovpnPassword) }
             }
-            if (profile.mAllowedAppsVpn == null) {
-                profile.mAllowedAppsVpn = HashSet()
+            runCatching {
+                val allowedField = profileCls.getField("mAllowedAppsVpn")
+                if (allowedField.get(profile) == null) {
+                    allowedField.set(profile, HashSet<String>())
+                }
             }
-            setTemporaryProfileCompat(context, profile)
-            VPNLaunchHelper.startOpenVpn(profile, context)
+
+            // ProfileManager.setTemporaryProfile(context, profile) or (profile)
+            val pmCls = Class.forName("de.blinkt.openvpn.core.ProfileManager")
+            val setTemp2 = pmCls.methods.firstOrNull { it.name == "setTemporaryProfile" && it.parameterTypes.size == 2 }
+            if (setTemp2 != null) {
+                setTemp2.invoke(null, context, profile)
+            } else {
+                val setTemp1 = pmCls.methods.firstOrNull { it.name == "setTemporaryProfile" && it.parameterTypes.size == 1 }
+                setTemp1?.invoke(null, profile)
+            }
+
+            // VPNLaunchHelper.startOpenVpn(profile, context, ...)
+            val helperCls = Class.forName("de.blinkt.openvpn.core.VPNLaunchHelper")
+            val start2 = helperCls.methods.firstOrNull { it.name == "startOpenVpn" && it.parameterTypes.size == 2 }
+            val start4 = helperCls.methods.firstOrNull { it.name == "startOpenVpn" && it.parameterTypes.size == 4 }
+            when {
+                start2 != null -> start2.invoke(null, profile, context)
+                start4 != null -> start4.invoke(null, profile, context, "NuvixVPN", true)
+                else -> throw IllegalStateException("OpenVPN launch helper method not found")
+            }
         } catch (e: Exception) {
+            val msg = e.cause?.message ?: e.message ?: "Failed to start OpenVPN"
             V2RayVpnService.updateExternalState(
                 context = context,
                 state = VpnState.ERROR,
-                message = e.message ?: "Failed to start OpenVPN",
+                message = msg,
                 serverName = config.remark,
                 connectedSince = 0L
             )
         }
     }
 
-    private fun setTemporaryProfileCompat(context: Context, profile: VpnProfile) {
-        try {
-            val methodTwoArgs = ProfileManager::class.java.methods.firstOrNull {
-                it.name == "setTemporaryProfile" && it.parameterTypes.size == 2
-            }
-            if (methodTwoArgs != null) {
-                methodTwoArgs.invoke(null, context, profile)
-                return
-            }
-            val methodOneArg = ProfileManager::class.java.methods.firstOrNull {
-                it.name == "setTemporaryProfile" && it.parameterTypes.size == 1
-            }
-            methodOneArg?.invoke(null, profile)
-        } catch (_: Exception) {
-        }
-    }
-
     fun stop(context: Context) {
         ensureListeners(context)
         try {
-            val intent = Intent(context, OpenVPNService::class.java).apply {
-                action = OpenVPNService.START_SERVICE
+            val serviceCls = Class.forName("de.blinkt.openvpn.core.OpenVPNService")
+            val startAction = runCatching {
+                serviceCls.getField("START_SERVICE").get(null) as? String
+            }.getOrNull() ?: "de.blinkt.openvpn.START_SERVICE"
+
+            val intent = Intent(context, serviceCls).apply {
+                action = startAction
             }
             val conn = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
                     try {
-                        val ovpnService = IOpenVPNServiceInternal.Stub.asInterface(service)
-                        ovpnService?.stopVPN(false)
+                        val stubCls = Class.forName("de.blinkt.openvpn.core.IOpenVPNServiceInternal\$Stub")
+                        val iface = stubCls.getMethod("asInterface", IBinder::class.java).invoke(null, service)
+                        if (iface != null) {
+                            iface.javaClass.getMethod("stopVPN", Boolean::class.javaPrimitiveType).invoke(iface, false)
+                        }
                     } catch (_: Exception) {
                     } finally {
                         try {
