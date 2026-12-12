@@ -372,6 +372,17 @@ fun NuvixApp(
         onDispose { }
     }
 
+    var vpnPermTrigger by remember { mutableIntStateOf(0) }
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            vpnPermTrigger++
+        } else {
+            Toast.makeText(context, "VPN permission denied", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun startVpnService(config: V2RayConfig) {
         scope.launch {
             if (config.protocol == "OVPN") {
@@ -427,14 +438,11 @@ fun NuvixApp(
         }
     }
 
-    val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val active = configs.find { it.id == selectedId }
-            if (active != null) startVpnService(active)
-        } else {
-            Toast.makeText(context, "VPN permission denied", Toast.LENGTH_SHORT).show()
+
+
+    LaunchedEffect(vpnPermTrigger) {
+        if (vpnPermTrigger > 0) {
+            configs.find { it.id == selectedId }?.let { startVpnService(it) }
         }
     }
 
