@@ -33,7 +33,19 @@ data class EditableConfigFields(
     val socksUser: String = "",
     val wgPublicKey: String = "",
     val wgAddress: String = "10.0.0.2/32",
-    val wgMtu: String = "1420"
+    val wgMtu: String = "1420",
+    val wgPresharedKey: String = "",
+    val wgAllowedIps: String = "0.0.0.0/0, ::/0",
+    val wgDns: String = "1.1.1.1",
+    val wgReserved: String = "",
+    val ovpnProto: String = "udp",
+    val ovpnCipher: String = "",
+    val ovpnAuth: String = "",
+    val ovpnUsername: String = "",
+    val ovpnPassword: String = "",
+    val ovpnRawConfig: String = "",
+    val sourceFileName: String = "",
+    val isPasswordProtected: Boolean = false
 )
 
 object V2RayConfigParser {
@@ -43,11 +55,16 @@ object V2RayConfigParser {
 
     fun parseMultiple(input: String, fileName: String = ""): List<V2RayConfig> {
         val trimmed = input.trim()
+        if (trimmed.isEmpty()) return emptyList()
         if (trimmed.startsWith("{")) {
             return listOfNotNull(parseRawJson(trimmed))
         }
+        if (OpenVpnParser.looksLikeOvpn(trimmed, fileName)) {
+            return listOfNotNull(OpenVpnParser.parse(trimmed, fileName))
+        }
         if (trimmed.contains("[Interface]") && trimmed.contains("[Peer]")) {
-            return listOfNotNull(parseWireGuardConf(trimmed, fileName.ifBlank { "WireGuard" }))
+            val cleanWgName = fileName.substringAfterLast('/').removeSuffix(".conf").removeSuffix(".CONF").ifBlank { "WireGuard" }
+            return listOfNotNull(parseWireGuardConf(trimmed, cleanWgName))
         }
         return trimmed.lines()
             .map { it.trim() }
@@ -64,7 +81,10 @@ object V2RayConfigParser {
                 uriStr.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(uriStr)
                 uriStr.startsWith("socks5://", ignoreCase = true) ||
                     uriStr.startsWith("socks://", ignoreCase = true) -> parseSocks(uriStr)
+                uriStr.startsWith("wg://", ignoreCase = true) ||
+                    uriStr.startsWith("wireguard://", ignoreCase = true) -> parseWireGuardUri(uriStr)
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
+                OpenVpnParser.looksLikeOvpn(uriStr) -> OpenVpnParser.parse(uriStr)
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
                 else -> null
             }
@@ -185,6 +205,64 @@ object V2RayConfigParser {
                 )
             }.getOrDefault(EditableConfigFields(protocol = "SOCKS5", remark = config.remark, address = config.address, port = config.port.toString()))
 
+            "WG" -> runCatching {
+                val wg = parseWireGuardFields(raw)
+                EditableConfigFields(
+                    protocol = "WG",
+                    remark = config.remark,
+                    address = wg.host.ifBlank { config.address },
+                    port = (if (wg.port > 0) wg.port else config.port).toString(),
+                    uuidOrPassword = wg.privateKey,
+                    wgPublicKey = wg.publicKey,
+                    wgAddress = wg.address,
+                    wgMtu = wg.mtu.toString(),
+                    wgPresharedKey = wg.presharedKey,
+                    wgAllowedIps = wg.allowedIps,
+                    wgDns = wg.dns,
+                    wgReserved = wg.reserved
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "WG", remark = config.remark, address = config.address, port = config.port.toString()))
+
+            "OVPN" -> runCatching {
+                val ovpnText = config.ovpnConfig.ifBlank { raw }
+                val parsed = OpenVpnParser.extractFields(ovpnText)
+                EditableConfigFields(
+                    protocol = "OVPN",
+                    remark = config.remark,
+                    address = parsed.host.ifBlank { config.address },
+                    port = (if (parsed.port > 0) parsed.port else config.port).toString(),
+                    ovpnProto = parsed.proto,
+                    ovpnCipher = parsed.cipher,
+                    ovpnAuth = parsed.auth,
+                    ovpnUsername = config.ovpnUsername,
+                    ovpnPassword = config.ovpnPassword,
+                    ovpnRawConfig = ovpnText,
+                    sourceFileName = config.sourceFileName
+                )
+            }.getOrDefault(
+                EditableConfigFields(
+                    protocol = "OVPN",
+                    remark = config.remark,
+                    address = config.address,
+                    port = config.port.toString(),
+                    ovpnRawConfig = config.ovpnConfig.ifBlank { raw },
+                    ovpnUsername = config.ovpnUsername,
+                    ovpnPassword = config.ovpnPassword,
+                    sourceFileName = config.sourceFileName
+                )
+            )
+
+            "NPVT", "NPVS" -> EditableConfigFields(
+                protocol = config.protocol.uppercase(),
+                remark = config.remark,
+                address = config.address,
+                port = config.port.toString(),
+                network = config.transport,
+                security = config.security,
+                sourceFileName = config.sourceFileName,
+                isPasswordProtected = config.isPasswordProtected
+            )
+
             else -> EditableConfigFields(
                 protocol = config.protocol,
                 remark = config.remark,
@@ -279,6 +357,23 @@ object V2RayConfigParser {
                 val auth = if (f.socksUser.isNotBlank()) "${encParam(f.socksUser)}:${encParam(f.uuidOrPassword)}@" else ""
                 "socks5://$auth${f.address.trim()}:$portNum#$encRemark"
             }
+
+            "WG" -> buildString {
+                appendLine("[Interface]")
+                appendLine("PrivateKey = ${f.uuidOrPassword.trim()}")
+                appendLine("Address = ${f.wgAddress.ifBlank { "10.0.0.2/32" }.trim()}")
+                val mtu = f.wgMtu.toIntOrNull()?.coerceIn(1280, 1500) ?: 1420
+                appendLine("MTU = $mtu")
+                if (f.wgDns.isNotBlank()) appendLine("DNS = ${f.wgDns.trim()}")
+                appendLine()
+                appendLine("[Peer]")
+                appendLine("PublicKey = ${f.wgPublicKey.trim()}")
+                if (f.wgPresharedKey.isNotBlank()) appendLine("PresharedKey = ${f.wgPresharedKey.trim()}")
+                appendLine("AllowedIPs = ${f.wgAllowedIps.ifBlank { "0.0.0.0/0, ::/0" }.trim()}")
+                val hostFormatted = if (f.address.contains(":") && !f.address.startsWith("[")) "[${f.address.trim()}]" else f.address.trim()
+                appendLine("Endpoint = $hostFormatted:$portNum")
+                if (f.wgReserved.isNotBlank()) appendLine("Reserved = ${f.wgReserved.trim()}")
+            }.trim()
 
             else -> ""
         }
@@ -579,12 +674,29 @@ object V2RayConfigParser {
         )
     }
 
-    private fun parseWireGuardConf(conf: String, defaultName: String): V2RayConfig? {
+    private data class WireGuardParsed(
+        val privateKey: String = "",
+        val address: String = "10.0.0.2/32",
+        val publicKey: String = "",
+        val presharedKey: String = "",
+        val allowedIps: String = "0.0.0.0/0, ::/0",
+        val dns: String = "1.1.1.1",
+        val host: String = "",
+        val port: Int = 51820,
+        val mtu: Int = 1420,
+        val reserved: String = ""
+    )
+
+    private fun parseWireGuardFields(conf: String): WireGuardParsed {
         var privateKey = ""
         var address = "10.0.0.2/32"
         var publicKey = ""
+        var presharedKey = ""
+        var allowedIps = "0.0.0.0/0, ::/0"
+        var dns = "1.1.1.1"
         var endpoint = ""
         var mtu = 1420
+        var reserved = ""
 
         conf.lines().forEach { rawLine ->
             val line = rawLine.trim()
@@ -598,41 +710,110 @@ object V2RayConfigParser {
                 "address" -> address = value.split(",").first().trim()
                 "mtu" -> mtu = value.toIntOrNull() ?: 1420
                 "publickey" -> publicKey = value
+                "presharedkey" -> presharedKey = value
+                "allowedips" -> allowedIps = value
+                "dns" -> dns = value
                 "endpoint" -> endpoint = value
+                "reserved" -> reserved = value
             }
         }
 
-        if (privateKey.isBlank() || publicKey.isBlank() || endpoint.isBlank()) return null
         val epColon = endpoint.lastIndexOf(':')
-        if (epColon <= 0) return null
-        val host = endpoint.substring(0, epColon).trim('[', ']')
-        val port = endpoint.substring(epColon + 1).toIntOrNull() ?: 51820
+        val host = if (epColon > 0) endpoint.substring(0, epColon).trim('[', ']') else ""
+        val port = if (epColon > 0) endpoint.substring(epColon + 1).toIntOrNull() ?: 51820 else 51820
+
+        return WireGuardParsed(
+            privateKey = privateKey,
+            address = address,
+            publicKey = publicKey,
+            presharedKey = presharedKey,
+            allowedIps = allowedIps,
+            dns = dns,
+            host = host,
+            port = port,
+            mtu = mtu,
+            reserved = reserved
+        )
+    }
+
+    private fun parseWireGuardUri(uriStr: String): V2RayConfig? {
+        val normalized = uriStr
+            .replaceFirst("wireguard://", "http://", ignoreCase = true)
+            .replaceFirst("wg://", "http://", ignoreCase = true)
+        val uri = Uri.parse(normalized)
+        val privateKey = URLDecoder.decode(uri.userInfo ?: "", "UTF-8")
+        val host = uri.host ?: return null
+        val port = if (uri.port > 0) uri.port else 51820
+        val remark = decodeFragment(uri.fragment, "$host:$port")
+        val publicKey = uri.getQueryParameter("publickey") ?: uri.getQueryParameter("pk") ?: return null
+        val address = uri.getQueryParameter("address") ?: "10.0.0.2/32"
+        val mtu = uri.getQueryParameter("mtu") ?: "1420"
+        val presharedKey = uri.getQueryParameter("presharedkey") ?: uri.getQueryParameter("psk") ?: ""
+        val reserved = uri.getQueryParameter("reserved") ?: ""
+
+        val conf = buildString {
+            appendLine("[Interface]")
+            appendLine("PrivateKey = $privateKey")
+            appendLine("Address = $address")
+            appendLine("MTU = $mtu")
+            appendLine()
+            appendLine("[Peer]")
+            appendLine("PublicKey = $publicKey")
+            if (presharedKey.isNotBlank()) appendLine("PresharedKey = $presharedKey")
+            appendLine("AllowedIPs = 0.0.0.0/0, ::/0")
+            appendLine("Endpoint = $host:$port")
+            if (reserved.isNotBlank()) appendLine("Reserved = $reserved")
+        }.trim()
+        return parseWireGuardConf(conf, remark)
+    }
+
+    fun parseWireGuardConf(conf: String, defaultName: String): V2RayConfig? {
+        val wg = parseWireGuardFields(conf)
+        if (wg.privateKey.isBlank() || wg.publicKey.isBlank() || wg.host.isBlank()) return null
+
+        val allowedArray = JSONArray().apply {
+            wg.allowedIps.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { put(it) }
+            if (length() == 0) {
+                put("0.0.0.0/0")
+                put("::/0")
+            }
+        }
 
         val peer = JSONObject().apply {
-            put("publicKey", publicKey)
-            put("endpoint", "$host:$port")
-            put("allowedIPs", JSONArray().put("0.0.0.0/0").put("::/0"))
+            put("publicKey", wg.publicKey)
+            put("endpoint", "${wg.host}:${wg.port}")
+            put("allowedIPs", allowedArray)
+            if (wg.presharedKey.isNotBlank()) {
+                put("preSharedKey", wg.presharedKey)
+            }
         }
 
         val outbound = JSONObject().apply {
             put("tag", "proxy")
             put("protocol", "wireguard")
             put("settings", JSONObject().apply {
-                put("secretKey", privateKey)
-                put("address", JSONArray().put(address))
+                put("secretKey", wg.privateKey)
+                put("address", JSONArray().put(wg.address))
                 put("peers", JSONArray().put(peer))
-                put("mtu", mtu)
+                put("mtu", wg.mtu)
+                if (wg.reserved.isNotBlank()) {
+                    val bytes = wg.reserved.trim('[', ']').split(",")
+                        .mapNotNull { it.trim().toIntOrNull() }
+                    if (bytes.size == 3) {
+                        put("reserved", JSONArray(bytes))
+                    }
+                }
             })
         }
 
         return V2RayConfig(
-            remark = defaultName,
+            remark = defaultName.ifBlank { "${wg.host}:${wg.port}" },
             protocol = "WG",
-            address = host,
-            port = port,
+            address = wg.host,
+            port = wg.port,
             transport = "UDP",
             security = "NOISE",
-            rawUri = conf,
+            rawUri = conf.trim(),
             xrayJson = wrapXrayConfig(outbound)
         )
     }

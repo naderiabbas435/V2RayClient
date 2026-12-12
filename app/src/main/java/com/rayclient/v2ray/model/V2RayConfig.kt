@@ -15,7 +15,12 @@ data class V2RayConfig(
     val rawUri: String,
     val xrayJson: String,
     val latencyMs: Long? = null,
-    val subscriptionId: String? = null
+    val subscriptionId: String? = null,
+    val ovpnConfig: String = "",
+    val ovpnUsername: String = "",
+    val ovpnPassword: String = "",
+    val sourceFileName: String = "",
+    val isPasswordProtected: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -29,6 +34,11 @@ data class V2RayConfig(
         put("xrayJson", xrayJson)
         if (latencyMs != null) put("latencyMs", latencyMs)
         if (subscriptionId != null) put("subscriptionId", subscriptionId)
+        if (ovpnConfig.isNotEmpty()) put("ovpnConfig", ovpnConfig)
+        if (ovpnUsername.isNotEmpty()) put("ovpnUsername", ovpnUsername)
+        if (ovpnPassword.isNotEmpty()) put("ovpnPassword", ovpnPassword)
+        if (sourceFileName.isNotEmpty()) put("sourceFileName", sourceFileName)
+        if (isPasswordProtected) put("isPasswordProtected", true)
     }
 
     companion object {
@@ -43,7 +53,12 @@ data class V2RayConfig(
             rawUri = obj.optString("rawUri", ""),
             xrayJson = obj.optString("xrayJson", "{}"),
             latencyMs = if (obj.has("latencyMs") && !obj.isNull("latencyMs")) obj.getLong("latencyMs") else null,
-            subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.getString("subscriptionId") else null
+            subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.getString("subscriptionId") else null,
+            ovpnConfig = obj.optString("ovpnConfig", ""),
+            ovpnUsername = obj.optString("ovpnUsername", ""),
+            ovpnPassword = obj.optString("ovpnPassword", ""),
+            sourceFileName = obj.optString("sourceFileName", ""),
+            isPasswordProtected = obj.optBoolean("isPasswordProtected", false)
         )
 
         fun listToJson(list: List<V2RayConfig>): String {

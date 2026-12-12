@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -70,6 +71,7 @@ class V2RayVpnService : VpnService() {
                 val xrayJson = intent.getStringExtra(EXTRA_XRAY_JSON) ?: return START_NOT_STICKY
                 val remark = intent.getStringExtra(EXTRA_REMARK) ?: "Nuvix Server"
                 activeXrayJson = xrayJson
+                _activeEngine.value = "XRAY"
                 _activeServerName.value = remark
                 startForegroundNotification("Connecting to $remark...")
                 NuvixWidgetProvider.updateAllWidgets(this)
@@ -366,5 +368,38 @@ class V2RayVpnService : VpnService() {
 
         private val _activeServerName = MutableStateFlow("No Server Selected")
         val activeServerName: StateFlow<String> = _activeServerName.asStateFlow()
+
+        private val _activeEngine = MutableStateFlow("XRAY")
+        val activeEngine: StateFlow<String> = _activeEngine.asStateFlow()
+
+        fun setActiveEngine(engine: String) {
+            _activeEngine.value = engine
+        }
+
+        fun updateExternalState(
+            context: Context,
+            state: VpnState,
+            message: String,
+            serverName: String,
+            connectedSince: Long
+        ) {
+            _vpnState.value = state
+            _statusMessage.value = message
+            _activeServerName.value = serverName
+            _connectedSinceMs.value = connectedSince
+            if (state == VpnState.CONNECTED && connectedSince > 0L) {
+                _lastConnectedAtMs.value = connectedSince
+            }
+            NuvixWidgetProvider.updateAllWidgets(context)
+        }
+
+        fun updateExternalTraffic(stats: TrafficStats) {
+            _trafficStats.value = stats
+        }
+
+        fun updateExternalQuality(quality: ConnectionQuality, latencyMs: Long?) {
+            _connectionQuality.value = quality
+            _liveLatencyMs.value = latencyMs
+        }
     }
 }

@@ -39,6 +39,18 @@ jobs:
             "https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar"
           ls -lh app/libs/libv2ray.aar
 
+      - name: Download icsopenvpn.aar (OpenVPN Engine)
+        run: |
+          git clone --depth 1 https://github.com/mysteriumnetwork/openvpn_dart.git /tmp/openvpn_dart
+          mkdir -p app/libs
+          AAR_PATH=$(find /tmp/openvpn_dart/android/localmaven -name "*.aar" | head -n 1)
+          if [ -z "$AAR_PATH" ]; then
+            echo "Failed to find icsopenvpn AAR"
+            exit 1
+          fi
+          cp "$AAR_PATH" app/libs/icsopenvpn.aar
+          ls -lh app/libs/icsopenvpn.aar
+
       - name: Build hev-socks5-tunnel native libraries
         run: |
           git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel

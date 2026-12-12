@@ -13,7 +13,10 @@ class ConfigRepository(context: Context) {
     fun loadConfigs(): List<V2RayConfig> {
         val raw = prefs.getString(KEY_CONFIGS, "") ?: ""
         return V2RayConfig.listFromJson(raw).map { cfg ->
-            if (cfg.rawUri.isNotBlank()) {
+            val proto = cfg.protocol.uppercase()
+            if (proto in setOf("OVPN", "NPVT", "NPVS")) {
+                cfg
+            } else if (cfg.rawUri.isNotBlank()) {
                 val reparsed = V2RayConfigParser.parseSingleUri(cfg.rawUri)
                 if (reparsed != null) {
                     cfg.copy(
