@@ -369,6 +369,28 @@ object V2RayConfigParser {
                 remark = f.remark.trim().ifBlank { original.remark }
             )
         }
+        if (original.protocol == "OVPN") {
+            val rawUpdated = if (f.ovpnRawText.trim() != original.rawUri.trim()) {
+                f.ovpnRawText.removePrefix("\uFEFF").replace("\r\n", "\n").replace("\r", "\n")
+            } else {
+                updateOvpnRaw(
+                    raw = f.ovpnRawText,
+                    host = f.address.trim(),
+                    port = f.port.toIntOrNull()?.coerceIn(1, 65535) ?: original.port,
+                    proto = f.ovpnProto.ifBlank { "udp" },
+                    cipher = f.ovpnCipher.trim()
+                )
+            }
+            val parsedOvpn = parseOpenVpn(rawUpdated, f.remark.trim().ifBlank { original.remark }) ?: return null
+            return parsedOvpn.copy(
+                id = original.id,
+                remark = f.remark.trim().ifBlank { parsedOvpn.remark },
+                latencyMs = original.latencyMs,
+                subscriptionId = original.subscriptionId,
+                ovpnUsername = f.ovpnUser.trim(),
+                ovpnPassword = f.uuidOrPassword
+            )
+        }
         val built = buildUriFromFields(f)
         if (built.isBlank()) return null
         val parsed = parseSingleUri(built) ?: return null
@@ -386,10 +408,21 @@ object V2RayConfigParser {
         if (fileName.lowercase().endsWith(".ovpn")) return true
         val lower = text.lowercase()
         return lower.contains("remote ") &&
-            (lower.contains("dev tun") || lower.contains("<ca>") || lower.contains("proto ") || lower.contains("client"))
+            (lower.contains("dev tun") || lower.contains("<ca>") || lower.contains("<cert>") ||
+                lower.contains("<tls-auth>") || lower.contains("<tls-crypt>") ||
+                lower.contains("proto ") || lower.contains("client"))
     }
 
-    private fun parseOpenVpn(conf: String, defaultName: String): V2RayConfig? {
+    fun ovpnRequiresUserPass(conf: String): Boolean {
+        return conf.lines().any { line ->
+            val t = line.trim().lowercase()
+            !t.startsWith("#") && !t.startsWith(";") && t.startsWith("auth-user-pass")
+        }
+    }
+
+    private fun parseOpenVpn(rawConf: String, defaultName: String): V2RayConfig? {
+        // Preserve every directive/inline cert/route/DNS line; only strip UTF-8 BOM and normalize CRLF -> LF
+        val conf = rawConf.removePrefix("\uFEFF").replace("\r\n", "\n").replace("\r", "\n")
         var host = ""
         var port = 1194
         var proto = "UDP"
@@ -399,7 +432,7 @@ object V2RayConfigParser {
         conf.lines().forEach { rawLine ->
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) return@forEach
-            val parts = line.replace('	', ' ').split(' ').filter { it.isNotEmpty() }
+            val parts = line.replace('\t', ' ').split(' ').filter { it.isNotEmpty() }
             when (parts.firstOrNull()?.lowercase()) {
                 "remote" -> if (host.isEmpty() && parts.size >= 2) {
                     host = parts[1].trim()
@@ -415,11 +448,12 @@ object V2RayConfigParser {
                 "cipher", "data-ciphers" -> if (parts.size >= 2) {
                     cipher = parts[1].substringBefore(':').trim()
                 }
-                "<ca>", "<tls-auth>", "<tls-crypt>" -> hasTls = true
+                "<ca>", "<cert>", "<key>", "<tls-auth>", "<tls-crypt>", "<tls-crypt-v2>" -> hasTls = true
             }
         }
         if (host.isBlank()) return null
         val secLabel = cipher.ifBlank { if (hasTls) "TLS" else "OVPN" }
+        val needsAuth = ovpnRequiresUserPass(conf)
         return V2RayConfig(
             remark = if (defaultName == "OpenVPN") "$host:$port" else defaultName,
             protocol = "OVPN",
@@ -429,7 +463,7 @@ object V2RayConfigParser {
             security = secLabel,
             rawUri = conf,
             xrayJson = "",
-            extraMeta = "OpenVPN Engine"
+            extraMeta = if (needsAuth) "Auth Required" else "OpenVPN"
         )
     }
 

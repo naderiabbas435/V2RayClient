@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.provider.OpenableColumns
 import ai.bongotech.bongovpn.BongoVpn
@@ -133,10 +134,12 @@ enum class NavTab(val label: String, val icon: ImageVector) {
 
 class MainActivity : ComponentActivity() {
     private lateinit var bongoVpn: BongoVpn
+    private var incomingUriState by mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         bongoVpn = BongoVpn(this)
+        incomingUriState = extractIncomingUri(intent)
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -189,6 +192,8 @@ class MainActivity : ComponentActivity() {
                 ) {
                     NuvixApp(
                         bongoVpn = bongoVpn,
+                        incomingUri = incomingUriState,
+                        onIncomingUriConsumed = { incomingUriState = null },
                         repo = repo,
                         themeMode = themeMode,
                         onThemeModeChange = {
@@ -210,12 +215,34 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingUri(intent)?.let { uri ->
+            incomingUriState = uri
+        }
+    }
+
+    private fun extractIncomingUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            else -> null
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NuvixApp(
     bongoVpn: BongoVpn,
+    incomingUri: Uri?,
+    onIncomingUriConsumed: () -> Unit,
     repo: ConfigRepository,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
@@ -242,6 +269,9 @@ fun NuvixApp(
     var pendingLockedNpv by remember { mutableStateOf<NpvImportResult.NeedsPassword?>(null) }
     var npvPasswordError by remember { mutableStateOf<String?>(null) }
     var activeEngine by remember { mutableStateOf("XRAY") }
+    var pendingOvpnAuthConfig by remember { mutableStateOf<V2RayConfig?>(null) }
+    var showOvpnLogsDialog by remember { mutableStateOf(false) }
+    val ovpnLogs by V2RayVpnService.ovpnLogs.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -305,19 +335,23 @@ fun NuvixApp(
     DisposableEffect(bongoVpn) {
         bongoVpn.setVpnListener(object : BongoVpn.VpnListener {
             override fun onVpnConnected() {
+                V2RayVpnService.appendOvpnLog("CONNECTED: OpenVPN tunnel established")
                 V2RayVpnService.setExternalState(VpnState.CONNECTED, "Connected (OpenVPN)")
             }
             override fun onVpnStopped() {
+                V2RayVpnService.appendOvpnLog("STOPPED: OpenVPN disconnected")
                 if (activeEngine == "OVPN") {
                     V2RayVpnService.setExternalState(VpnState.DISCONNECTED, "Disconnected")
                 }
             }
             override fun onStatusUpdate(status: String) {
+                V2RayVpnService.appendOvpnLog("STATUS: $status")
                 if (activeEngine == "OVPN" && V2RayVpnService.vpnState.value != VpnState.CONNECTED) {
                     V2RayVpnService.setExternalState(VpnState.CONNECTING, status)
                 }
             }
             override fun onError(errorMessage: String) {
+                V2RayVpnService.appendOvpnLog("ERROR: $errorMessage")
                 if (activeEngine == "OVPN") {
                     V2RayVpnService.setExternalState(VpnState.ERROR, errorMessage)
                 }
@@ -334,22 +368,42 @@ fun NuvixApp(
     fun startVpnService(config: V2RayConfig) {
         scope.launch {
             if (config.protocol == "OVPN") {
+                if (V2RayConfigParser.ovpnRequiresUserPass(config.rawUri) &&
+                    (config.ovpnUsername.isBlank() || config.ovpnPassword.isBlank())
+                ) {
+                    pendingOvpnAuthConfig = config
+                    return@launch
+                }
                 if (activeEngine == "XRAY" && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
                     context.startService(Intent(context, V2RayVpnService::class.java).apply {
                         action = V2RayVpnService.ACTION_DISCONNECT
                     })
-                    delay(350)
+                    var waited = 0
+                    while (V2RayVpnService.vpnState.value != VpnState.DISCONNECTED && waited < 1500) {
+                        delay(100)
+                        waited += 100
+                    }
                 } else if (activeEngine == "OVPN" && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
                     runCatching { bongoVpn.stopVpn() }
-                    delay(350)
+                    delay(500)
                 }
                 activeEngine = "OVPN"
+                V2RayVpnService.clearOvpnLogs()
+                V2RayVpnService.appendOvpnLog("Attaching profile: ${config.remark} (${config.address}:${config.port} ${config.transport})")
                 V2RayVpnService.setExternalState(VpnState.CONNECTING, "Starting OpenVPN...", config.remark)
-                bongoVpn.attachFromString(config.rawUri, config.ovpnUsername, config.ovpnPassword)
-                if (bongoVpn.hasVpnPermission()) {
-                    bongoVpn.startVpn()
-                } else {
-                    bongoVpn.requestVpnPermission()
+                try {
+                    bongoVpn.attachFromString(config.rawUri, config.ovpnUsername, config.ovpnPassword)
+                    if (bongoVpn.hasVpnPermission()) {
+                        V2RayVpnService.appendOvpnLog("Starting OpenVPN engine...")
+                        bongoVpn.startVpn()
+                    } else {
+                        V2RayVpnService.appendOvpnLog("Requesting VPN permission...")
+                        bongoVpn.requestVpnPermission()
+                    }
+                } catch (e: Exception) {
+                    val msg = e.message ?: "Failed to start OpenVPN"
+                    V2RayVpnService.appendOvpnLog("EXCEPTION: $msg")
+                    V2RayVpnService.setExternalState(VpnState.ERROR, msg)
                 }
             } else {
                 if (config.xrayJson.isBlank()) {
@@ -358,7 +412,7 @@ fun NuvixApp(
                 }
                 if (activeEngine == "OVPN" && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
                     runCatching { bongoVpn.stopVpn() }
-                    delay(350)
+                    delay(600)
                 }
                 activeEngine = "XRAY"
                 val intent = Intent(context, V2RayVpnService::class.java).apply {
@@ -442,39 +496,78 @@ fun NuvixApp(
         Toast.makeText(context, "Imported ${parsed.size} server(s)", Toast.LENGTH_SHORT).show()
     }
 
+    fun importFromUri(uri: Uri, navigateToServers: Boolean = false) {
+        try {
+            var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported"
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        displayName = cursor.getString(idx) ?: displayName
+                    }
+                }
+            }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+            if (bytes.isEmpty()) {
+                Toast.makeText(context, "Selected file is empty", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val text = bytes.toString(Charsets.UTF_8)
+            if (NpvContainerParser.isNpvFile(displayName, text)) {
+                when (val res = NpvContainerParser.inspectAndParse(displayName, bytes)) {
+                    is NpvImportResult.Success -> {
+                        addImportedConfigs(res.configs)
+                        if (navigateToServers) currentTab = NavTab.SERVERS
+                    }
+                    is NpvImportResult.NeedsPassword -> {
+                        npvPasswordError = null
+                        pendingLockedNpv = res
+                        if (navigateToServers) currentTab = NavTab.SERVERS
+                    }
+                    is NpvImportResult.Error -> {
+                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            } else {
+                val parsed = V2RayConfigParser.parseMultiple(text, displayName)
+                if (parsed.isEmpty()) {
+                    Toast.makeText(context, "Unsupported or invalid config file ($displayName)", Toast.LENGTH_LONG).show()
+                } else {
+                    addImportedConfigs(parsed)
+                    selectedId = parsed.first().id
+                    repo.setSelectedId(selectedId)
+                    if (navigateToServers) {
+                        currentTab = NavTab.SERVERS
+                        scope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = "Imported ${parsed.first().remark}",
+                                actionLabel = "Connect",
+                                duration = SnackbarDuration.Long
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                toggleConnection(parsed.first())
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Toast.makeText(context, "Failed to read file: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(incomingUri) {
+        if (incomingUri != null) {
+            importFromUri(incomingUri, navigateToServers = true)
+            onIncomingUriConsumed()
+        }
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported"
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) {
-                            displayName = cursor.getString(idx) ?: displayName
-                        }
-                    }
-                }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                val text = bytes.toString(Charsets.UTF_8)
-                if (NpvContainerParser.isNpvFile(displayName, text)) {
-                    when (val res = NpvContainerParser.inspectAndParse(displayName, bytes)) {
-                        is NpvImportResult.Success -> addImportedConfigs(res.configs)
-                        is NpvImportResult.NeedsPassword -> {
-                            npvPasswordError = null
-                            pendingLockedNpv = res
-                        }
-                        is NpvImportResult.Error -> {
-                            Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                        }
-                    }
-                } else {
-                    importText(text, displayName)
-                }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Failed to read file: ${e.message}", Toast.LENGTH_SHORT).show()
-            }
+            importFromUri(uri, navigateToServers = false)
         }
     }
 
@@ -856,7 +949,8 @@ fun NuvixApp(
                     onSelectServerClick = { currentTab = NavTab.SERVERS },
                     onPingClick = { testAllPings() },
                     onRunLeakTest = { runLeakTest() },
-                    onViewLeakDetails = { showLeakDetailsScreen = true }
+                    onViewLeakDetails = { showLeakDetailsScreen = true },
+                    onViewOvpnLogs = if (activeConfig?.protocol == "OVPN" || ovpnLogs.isNotEmpty()) { { showOvpnLogsDialog = true } } else null
                 )
                 NavTab.SERVERS -> ServersScreen(
                     configs = configs,
@@ -954,6 +1048,113 @@ fun NuvixApp(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (pendingOvpnAuthConfig != null) {
+        val targetCfg = pendingOvpnAuthConfig!!
+        var userInput by remember(targetCfg.id) { mutableStateOf(targetCfg.ovpnUsername) }
+        var passInput by remember(targetCfg.id) { mutableStateOf(targetCfg.ovpnPassword) }
+        var showPass by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { pendingOvpnAuthConfig = null },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("OpenVPN Authentication", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${targetCfg.remark} requires a username and password.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                    )
+                    OutlinedTextField(
+                        value = userInput,
+                        onValueChange = { userInput = it },
+                        label = { Text("Username") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = passInput,
+                        onValueChange = { passInput = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(
+                                    imageVector = if (showPass) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Toggle password"
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = userInput.isNotBlank() && passInput.isNotBlank(),
+                    onClick = {
+                        val updatedCfg = targetCfg.copy(
+                            ovpnUsername = userInput.trim(),
+                            ovpnPassword = passInput
+                        )
+                        val updatedList = configs.map { if (it.id == updatedCfg.id) updatedCfg else it }
+                        configs = updatedList
+                        repo.saveConfigs(updatedList)
+                        pendingOvpnAuthConfig = null
+                        startVpnService(updatedCfg)
+                    }
+                ) {
+                    Text("Save & Connect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOvpnAuthConfig = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showOvpnLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showOvpnLogsDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("OpenVPN Connection Log", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (ovpnLogs.isEmpty()) {
+                        Text("No OpenVPN logs yet.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    } else {
+                        ovpnLogs.forEach { line ->
+                            Text(line, fontSize = 11.sp, lineHeight = 15.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("OpenVPN Logs", ovpnLogs.joinToString("\n")))
+                    Toast.makeText(context, "Logs copied", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("Copy")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOvpnLogsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     if (pendingLockedNpv != null) {
@@ -1200,7 +1401,8 @@ fun DashboardScreen(
     onSelectServerClick: () -> Unit,
     onPingClick: () -> Unit,
     onRunLeakTest: () -> Unit,
-    onViewLeakDetails: () -> Unit
+    onViewLeakDetails: () -> Unit,
+    onViewOvpnLogs: (() -> Unit)? = null
 ) {
     val isConnected = vpnState == VpnState.CONNECTED
     val isConnecting = vpnState == VpnState.CONNECTING
@@ -1383,6 +1585,11 @@ fun DashboardScreen(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                     )
+                }
+                if (onViewOvpnLogs != null) {
+                    TextButton(onClick = onViewOvpnLogs) {
+                        Text("View OpenVPN Log", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
