@@ -83,7 +83,7 @@ class V2RayVpnService : VpnService() {
                 }
             })
             coreController = controller
-            controller.startLoop(xrayJson)
+            controller.startLoop(xrayJson, 0)
 
             val builder = Builder()
                 .setSession(remark)
@@ -103,15 +103,16 @@ class V2RayVpnService : VpnService() {
 
             val tunnelConfig = File(filesDir, "tunnel.yml")
             tunnelConfig.writeText(
-                "tunnel:
-  mtu: $VPN_MTU
-socks5:
-  port: ${V2RayConfigParser.SOCKS_PORT}
-  address: 127.0.0.1
-  udp: udp
-misc:
-  task-stack-size: 81920
-"
+                buildString {
+                    appendLine("tunnel:")
+                    appendLine("  mtu: $VPN_MTU")
+                    appendLine("socks5:")
+                    appendLine("  port: ${V2RayConfigParser.SOCKS_PORT}")
+                    appendLine("  address: 127.0.0.1")
+                    appendLine("  udp: udp")
+                    appendLine("misc:")
+                    appendLine("  task-stack-size: 81920")
+                }
             )
 
             val started = TProxyService.TProxyStartService(tunnelConfig.absolutePath, pfd.fd)
