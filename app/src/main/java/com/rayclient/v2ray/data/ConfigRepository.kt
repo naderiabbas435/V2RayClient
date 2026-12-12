@@ -2,13 +2,21 @@ package com.rayclient.v2ray.data
 
 import android.content.Context
 import com.rayclient.v2ray.model.V2RayConfig
+import com.rayclient.v2ray.parser.V2RayConfigParser
 
 class ConfigRepository(context: Context) {
     private val prefs = context.getSharedPreferences("v2ray_client_prefs", Context.MODE_PRIVATE)
 
     fun loadConfigs(): List<V2RayConfig> {
         val raw = prefs.getString(KEY_CONFIGS, "") ?: ""
-        return V2RayConfig.listFromJson(raw)
+        return V2RayConfig.listFromJson(raw).map { cfg ->
+            if (cfg.rawUri.isNotBlank()) {
+                val reparsed = V2RayConfigParser.parseSingleUri(cfg.rawUri)
+                if (reparsed != null) cfg.copy(xrayJson = reparsed.xrayJson) else cfg
+            } else {
+                cfg
+            }
+        }
     }
 
     fun saveConfigs(configs: List<V2RayConfig>) {

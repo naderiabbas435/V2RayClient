@@ -44,7 +44,6 @@ object V2RayConfigParser {
             val outbounds = obj.optJSONArray("outbounds")
             val firstOutbound = outbounds?.optJSONObject(0)
             val protocol = firstOutbound?.optString("protocol", "CUSTOM")?.uppercase() ?: "CUSTOM"
-            // Ensure local SOCKS/HTTP inbounds exist
             if (!obj.has("inbounds")) {
                 obj.put("inbounds", defaultInbounds())
             }
@@ -140,8 +139,7 @@ object V2RayConfigParser {
             if (tls == "tls") {
                 put("tlsSettings", JSONObject().apply {
                     val serverName = sni.ifEmpty { wsHost.ifEmpty { host } }
-                    put("serverName", serverName)
-                    put("allowInsecure", false)
+                    if (serverName.isNotEmpty()) put("serverName", serverName)
                     if (fp.isNotEmpty()) put("fingerprint", fp)
                     if (alpn.isNotEmpty()) put("alpn", JSONArray(alpn.split(",")))
                 })
@@ -282,17 +280,17 @@ object V2RayConfigParser {
         val sni = uri.getQueryParameter("sni") ?: host
         val fp = uri.getQueryParameter("fp") ?: "chrome"
         val alpn = uri.getQueryParameter("alpn") ?: ""
-        val allowInsecure = uri.getQueryParameter("allowInsecure") == "1"
+        val pcs = uri.getQueryParameter("pcs") ?: ""
 
         return JSONObject().apply {
             put("network", network)
             put("security", security)
             when (security) {
                 "tls" -> put("tlsSettings", JSONObject().apply {
-                    put("serverName", sni)
-                    put("allowInsecure", allowInsecure)
+                    if (sni.isNotEmpty()) put("serverName", sni)
                     if (fp.isNotEmpty()) put("fingerprint", fp)
                     if (alpn.isNotEmpty()) put("alpn", JSONArray(alpn.split(",")))
+                    if (pcs.isNotEmpty()) put("pinnedPeerCertSha256", pcs)
                 })
                 "reality" -> put("realitySettings", JSONObject().apply {
                     put("serverName", sni)
@@ -370,7 +368,12 @@ object V2RayConfigParser {
                 put("rules", JSONArray().apply {
                     put(JSONObject().apply {
                         put("type", "field")
-                        put("ip", JSONArray().put("geoip:private"))
+                        put("ip", JSONArray().apply {
+                            put("127.0.0.0/8")
+                            put("10.0.0.0/8")
+                            put("172.16.0.0/12")
+                            put("192.168.0.0/16")
+                        })
                         put("outboundTag", "direct")
                     })
                 })
