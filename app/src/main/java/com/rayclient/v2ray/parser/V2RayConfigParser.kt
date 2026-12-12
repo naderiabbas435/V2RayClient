@@ -33,7 +33,12 @@ data class EditableConfigFields(
     val socksUser: String = "",
     val wgPublicKey: String = "",
     val wgAddress: String = "10.0.0.2/32",
-    val wgMtu: String = "1420"
+    val wgMtu: String = "1420",
+    val wgReserved: String = "",
+    val ovpnProto: String = "udp",
+    val ovpnCipher: String = "AES-256-GCM",
+    val ovpnUser: String = "",
+    val ovpnRawText: String = ""
 )
 
 object V2RayConfigParser {
@@ -43,11 +48,16 @@ object V2RayConfigParser {
 
     fun parseMultiple(input: String, fileName: String = ""): List<V2RayConfig> {
         val trimmed = input.trim()
+        if (looksLikeOpenVpn(trimmed, fileName)) {
+            val baseName = fileName.substringBeforeLast('.').ifBlank { "OpenVPN" }
+            return listOfNotNull(parseOpenVpn(trimmed, baseName))
+        }
         if (trimmed.startsWith("{")) {
             return listOfNotNull(parseRawJson(trimmed))
         }
         if (trimmed.contains("[Interface]") && trimmed.contains("[Peer]")) {
-            return listOfNotNull(parseWireGuardConf(trimmed, fileName.ifBlank { "WireGuard" }))
+            val baseName = fileName.substringBeforeLast('.').ifBlank { "WireGuard" }
+            return listOfNotNull(parseWireGuardConf(trimmed, baseName))
         }
         return trimmed.lines()
             .map { it.trim() }
@@ -64,6 +74,9 @@ object V2RayConfigParser {
                 uriStr.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(uriStr)
                 uriStr.startsWith("socks5://", ignoreCase = true) ||
                     uriStr.startsWith("socks://", ignoreCase = true) -> parseSocks(uriStr)
+                uriStr.startsWith("wg://", ignoreCase = true) ||
+                    uriStr.startsWith("wireguard://", ignoreCase = true) -> parseWireGuardUri(uriStr)
+                looksLikeOpenVpn(uriStr, "") -> parseOpenVpn(uriStr, "OpenVPN")
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
                 else -> null
@@ -185,6 +198,51 @@ object V2RayConfigParser {
                 )
             }.getOrDefault(EditableConfigFields(protocol = "SOCKS5", remark = config.remark, address = config.address, port = config.port.toString()))
 
+            "WG" -> runCatching {
+                var priv = ""
+                var pub = ""
+                var addr = "10.0.0.2/32"
+                var mtu = "1420"
+                var reserved = ""
+                raw.lines().forEach { l ->
+                    val line = l.trim()
+                    if (line.contains('=')) {
+                        val k = line.substringBefore('=').trim().lowercase()
+                        val v = line.substringAfter('=').trim()
+                        when (k) {
+                            "privatekey" -> priv = v
+                            "publickey" -> pub = v
+                            "address" -> addr = v.split(",").first().trim()
+                            "mtu" -> mtu = v
+                            "reserved" -> reserved = v
+                        }
+                    }
+                }
+                EditableConfigFields(
+                    protocol = "WG",
+                    remark = config.remark,
+                    address = config.address,
+                    port = config.port.toString(),
+                    uuidOrPassword = priv,
+                    wgPublicKey = pub,
+                    wgAddress = addr,
+                    wgMtu = mtu,
+                    wgReserved = reserved
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "WG", remark = config.remark, address = config.address, port = config.port.toString()))
+
+            "OVPN" -> EditableConfigFields(
+                protocol = "OVPN",
+                remark = config.remark,
+                address = config.address,
+                port = config.port.toString(),
+                ovpnProto = if (config.transport.contains("TCP", true)) "tcp" else "udp",
+                ovpnCipher = config.security.ifBlank { "AES-256-GCM" },
+                ovpnUser = config.ovpnUsername,
+                uuidOrPassword = config.ovpnPassword,
+                ovpnRawText = config.rawUri
+            )
+
             else -> EditableConfigFields(
                 protocol = config.protocol,
                 remark = config.remark,
@@ -280,8 +338,156 @@ object V2RayConfigParser {
                 "socks5://$auth${f.address.trim()}:$portNum#$encRemark"
             }
 
+            "WG" -> buildString {
+                appendLine("[Interface]")
+                appendLine("PrivateKey = ${f.uuidOrPassword.trim()}")
+                appendLine("Address = ${f.wgAddress.ifBlank { "10.0.0.2/32" }}")
+                appendLine("MTU = ${f.wgMtu.toIntOrNull() ?: 1420}")
+                appendLine()
+                appendLine("[Peer]")
+                appendLine("PublicKey = ${f.wgPublicKey.trim()}")
+                appendLine("Endpoint = ${f.address.trim()}:$portNum")
+                appendLine("AllowedIPs = 0.0.0.0/0, ::/0")
+                if (f.wgReserved.isNotBlank()) appendLine("Reserved = ${f.wgReserved.trim()}")
+            }.trim()
+
+            "OVPN" -> updateOvpnRaw(
+                raw = f.ovpnRawText,
+                host = f.address.trim(),
+                port = portNum,
+                proto = f.ovpnProto.ifBlank { "udp" },
+                cipher = f.ovpnCipher.trim()
+            )
+
             else -> ""
         }
+    }
+
+    fun applyEditedFields(original: V2RayConfig, f: EditableConfigFields): V2RayConfig? {
+        if (original.protocol == "NPVT" || original.protocol == "NPVS") {
+            return original.copy(
+                remark = f.remark.trim().ifBlank { original.remark }
+            )
+        }
+        val built = buildUriFromFields(f)
+        if (built.isBlank()) return null
+        val parsed = parseSingleUri(built) ?: return null
+        return parsed.copy(
+            id = original.id,
+            remark = f.remark.trim().ifBlank { parsed.remark },
+            latencyMs = original.latencyMs,
+            subscriptionId = original.subscriptionId,
+            ovpnUsername = if (f.protocol == "OVPN") f.ovpnUser.trim() else original.ovpnUsername,
+            ovpnPassword = if (f.protocol == "OVPN") f.uuidOrPassword else original.ovpnPassword
+        )
+    }
+
+    fun looksLikeOpenVpn(text: String, fileName: String): Boolean {
+        if (fileName.lowercase().endsWith(".ovpn")) return true
+        val lower = text.lowercase()
+        return lower.contains("remote ") &&
+            (lower.contains("dev tun") || lower.contains("<ca>") || lower.contains("proto ") || lower.contains("client"))
+    }
+
+    private fun parseOpenVpn(conf: String, defaultName: String): V2RayConfig? {
+        var host = ""
+        var port = 1194
+        var proto = "UDP"
+        var cipher = ""
+        var hasTls = false
+
+        conf.lines().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) return@forEach
+            val parts = line.replace('	', ' ').split(' ').filter { it.isNotEmpty() }
+            when (parts.firstOrNull()?.lowercase()) {
+                "remote" -> if (host.isEmpty() && parts.size >= 2) {
+                    host = parts[1].trim()
+                    if (parts.size >= 3) port = parts[2].toIntOrNull() ?: 1194
+                    if (parts.size >= 4) proto = if (parts[3].contains("tcp", true)) "TCP" else "UDP"
+                }
+                "proto" -> if (parts.size >= 2) {
+                    proto = if (parts[1].contains("tcp", true)) "TCP" else "UDP"
+                }
+                "port" -> if (parts.size >= 2) {
+                    port = parts[1].toIntOrNull() ?: port
+                }
+                "cipher", "data-ciphers" -> if (parts.size >= 2) {
+                    cipher = parts[1].substringBefore(':').trim()
+                }
+                "<ca>", "<tls-auth>", "<tls-crypt>" -> hasTls = true
+            }
+        }
+        if (host.isBlank()) return null
+        val secLabel = cipher.ifBlank { if (hasTls) "TLS" else "OVPN" }
+        return V2RayConfig(
+            remark = if (defaultName == "OpenVPN") "$host:$port" else defaultName,
+            protocol = "OVPN",
+            address = host,
+            port = port,
+            transport = proto,
+            security = secLabel,
+            rawUri = conf,
+            xrayJson = "",
+            extraMeta = "OpenVPN Engine"
+        )
+    }
+
+    private fun parseWireGuardUri(uriStr: String): V2RayConfig? {
+        val normalized = uriStr.replaceFirst("wireguard://", "wg://", ignoreCase = true)
+        val uri = Uri.parse(normalized)
+        val privKey = URLDecoder.decode(uri.userInfo ?: "", "UTF-8")
+        val host = uri.host ?: return null
+        val port = if (uri.port > 0) uri.port else 51820
+        val pubKey = uri.getQueryParameter("publickey") ?: uri.getQueryParameter("pbk") ?: return null
+        val address = uri.getQueryParameter("address") ?: "10.0.0.2/32"
+        val mtu = uri.getQueryParameter("mtu") ?: "1420"
+        val reserved = uri.getQueryParameter("reserved") ?: ""
+        val remark = decodeFragment(uri.fragment, "$host:$port")
+        val confText = buildString {
+            appendLine("[Interface]")
+            appendLine("PrivateKey = $privKey")
+            appendLine("Address = $address")
+            appendLine("MTU = $mtu")
+            appendLine("[Peer]")
+            appendLine("PublicKey = $pubKey")
+            appendLine("Endpoint = $host:$port")
+            appendLine("AllowedIPs = 0.0.0.0/0, ::/0")
+            if (reserved.isNotBlank()) appendLine("Reserved = $reserved")
+        }.trim()
+        return parseWireGuardConf(confText, remark)
+    }
+
+    private fun updateOvpnRaw(raw: String, host: String, port: Int, proto: String, cipher: String): String {
+        if (raw.isBlank()) {
+            return buildString {
+                appendLine("client")
+                appendLine("dev tun")
+                appendLine("proto $proto")
+                appendLine("remote $host $port")
+                if (cipher.isNotBlank()) appendLine("cipher $cipher")
+            }.trim()
+        }
+        var updatedRemote = false
+        var updatedProto = false
+        val lines = raw.lines().map { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("remote ", ignoreCase = true) && !updatedRemote -> {
+                    updatedRemote = true
+                    "remote $host $port"
+                }
+                t.startsWith("proto ", ignoreCase = true) && !updatedProto -> {
+                    updatedProto = true
+                    "proto $proto"
+                }
+                else -> line
+            }
+        }.toMutableList()
+        if (!updatedRemote) lines.add(0, "remote $host $port")
+        if (!updatedProto) lines.add(0, "proto $proto")
+        return lines.joinToString("
+")
     }
 
     private fun encParam(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")

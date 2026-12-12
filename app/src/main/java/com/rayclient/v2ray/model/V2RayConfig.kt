@@ -1,8 +1,20 @@
 package com.rayclient.v2ray.model
 
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.UUID
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"),
+    DARK("Dark"),
+    LIGHT("Light")
+}
+
+enum class AccentPreset(val label: String, val primaryHex: Long, val secondaryHex: Long) {
+    EMERALD("Nuvix Emerald", 0xFF10B981, 0xFF38BDF8),
+    OCEAN("Ocean Blue", 0xFF3B82F6, 0xFF06B6D4),
+    VIOLET("Royal Violet", 0xFF8B5CF6, 0xFFEC4899),
+    AMBER("Solar Amber", 0xFFF59E0B, 0xFFF97316),
+    CRIMSON("Crimson", 0xFFEF4444, 0xFFF43F5E)
+}
 
 data class V2RayConfig(
     val id: String = UUID.randomUUID().toString(),
@@ -10,107 +22,21 @@ data class V2RayConfig(
     val protocol: String,
     val address: String,
     val port: Int,
-    val transport: String = "",
+    val transport: String = "TCP",
     val security: String = "",
     val rawUri: String,
     val xrayJson: String,
     val latencyMs: Long? = null,
-    val subscriptionId: String? = null
-) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("id", id)
-        put("remark", remark)
-        put("protocol", protocol)
-        put("address", address)
-        put("port", port)
-        put("transport", transport)
-        put("security", security)
-        put("rawUri", rawUri)
-        put("xrayJson", xrayJson)
-        if (latencyMs != null) put("latencyMs", latencyMs)
-        if (subscriptionId != null) put("subscriptionId", subscriptionId)
-    }
-
-    companion object {
-        fun fromJson(obj: JSONObject): V2RayConfig = V2RayConfig(
-            id = obj.optString("id", UUID.randomUUID().toString()),
-            remark = obj.optString("remark", "Server"),
-            protocol = obj.optString("protocol", "UNKNOWN"),
-            address = obj.optString("address", ""),
-            port = obj.optInt("port", 443),
-            transport = obj.optString("transport", ""),
-            security = obj.optString("security", ""),
-            rawUri = obj.optString("rawUri", ""),
-            xrayJson = obj.optString("xrayJson", "{}"),
-            latencyMs = if (obj.has("latencyMs") && !obj.isNull("latencyMs")) obj.getLong("latencyMs") else null,
-            subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.getString("subscriptionId") else null
-        )
-
-        fun listToJson(list: List<V2RayConfig>): String {
-            val arr = JSONArray()
-            list.forEach { arr.put(it.toJson()) }
-            return arr.toString()
-        }
-
-        fun listFromJson(jsonStr: String): List<V2RayConfig> {
-            if (jsonStr.isBlank()) return emptyList()
-            return try {
-                val arr = JSONArray(jsonStr)
-                (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
-    }
-}
+    val subscriptionId: String? = null,
+    val extraMeta: String = "",
+    val ovpnUsername: String = "",
+    val ovpnPassword: String = "",
+    val isLockedContainer: Boolean = false
+)
 
 data class SubscriptionItem(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val url: String,
     val lastUpdatedMs: Long = System.currentTimeMillis()
-) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("id", id)
-        put("name", name)
-        put("url", url)
-        put("lastUpdatedMs", lastUpdatedMs)
-    }
-
-    companion object {
-        fun fromJson(obj: JSONObject): SubscriptionItem = SubscriptionItem(
-            id = obj.optString("id", UUID.randomUUID().toString()),
-            name = obj.optString("name", "Subscription"),
-            url = obj.optString("url", ""),
-            lastUpdatedMs = obj.optLong("lastUpdatedMs", 0L)
-        )
-
-        fun listToJson(list: List<SubscriptionItem>): String {
-            val arr = JSONArray()
-            list.forEach { arr.put(it.toJson()) }
-            return arr.toString()
-        }
-
-        fun listFromJson(jsonStr: String): List<SubscriptionItem> {
-            if (jsonStr.isBlank()) return emptyList()
-            return try {
-                val arr = JSONArray(jsonStr)
-                (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
-    }
-}
-
-enum class ThemeMode {
-    SYSTEM, DARK, LIGHT
-}
-
-enum class AccentPreset(val label: String, val primaryHex: Long, val secondaryHex: Long) {
-    OCEAN("Ocean Cyan", 0xFF0EA5E9, 0xFF38BDF8),
-    SAMSUNG("One Blue", 0xFF2563EB, 0xFF60A5FA),
-    EMERALD("Emerald", 0xFF10B981, 0xFF34D399),
-    VIOLET("Violet", 0xFF8B5CF6, 0xFFA78BFA),
-    CORAL("Coral", 0xFFF43F5E, 0xFFFB7185)
-}
+)
