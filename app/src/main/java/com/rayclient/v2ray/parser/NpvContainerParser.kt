@@ -69,7 +69,7 @@ object NpvContainerParser {
         }
 
         // 4. Unknown binary NPVS envelope that may be password-protected
-        if (text.startsWith("NPVS") || rawBytes.any { it in 0..8 }) {
+        if (text.startsWith("NPVS") || rawBytes.any { it.toInt() in 0..8 }) {
             return NpvImportResult.NeedsPassword(
                 fileType = fileType,
                 fileName = fileName,
