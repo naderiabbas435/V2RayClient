@@ -588,6 +588,218 @@ fun NuvixApp(
         }
     }
 
+    if (editingConfig != null) {
+        val target = editingConfig!!
+        ConfigEditorScreen(
+            config = target,
+            onSave = { updatedCfg ->
+                val updatedList = configs.map { if (it.id == updatedCfg.id) updatedCfg else it }
+                configs = updatedList
+                repo.saveConfigs(updatedList)
+                editingConfig = null
+                Toast.makeText(context, "Saved changes", Toast.LENGTH_SHORT).show()
+                if (selectedId == updatedCfg.id && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
+                    startVpnService(updatedCfg)
+                }
+            },
+            onBack = { editingConfig = null }
+        )
+        return
+    }
+
+    if (showLeakDetailsScreen) {
+        PrivacyDetailsScreen(
+            report = leakReport,
+            isRunning = isRunningLeakTest,
+            onRunTest = { runLeakTest() },
+            onBack = { showLeakDetailsScreen = false }
+        )
+        return
+    }
+
+    val activeConfig = configs.find { it.id == selectedId }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.drawable.nuvix_logo),
+                            contentDescription = "Nuvix VPN",
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Nuvix VPN",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
+                actions = {
+                    if (currentTab == NavTab.SERVERS && configs.isNotEmpty()) {
+                        IconButton(onClick = {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar) searchQuery = ""
+                        }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search")
+                        }
+                        IconButton(onClick = { testAllPings() }, enabled = !isTestingPing) {
+                            Icon(Icons.Rounded.NetworkCheck, contentDescription = "Ping All")
+                        }
+                        IconButton(onClick = { showAddSheet = true }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Add")
+                        }
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp
+            ) {
+                NavTab.entries.forEach { tab ->
+                    NavigationBarItem(
+                        selected = currentTab == tab,
+                        onClick = { currentTab = tab },
+                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                        label = { Text(tab.label, fontSize = 11.sp, fontWeight = FontWeight.Medium) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            when (currentTab) {
+                NavTab.HOME -> DashboardScreen(
+                    vpnState = vpnState,
+                    statusMsg = statusMsg,
+                    activeConfig = activeConfig,
+                    exitLocation = exitLocation,
+                    leakReport = leakReport,
+                    isRunningLeakTest = isRunningLeakTest,
+                    stats = trafficStats,
+                    elapsedSeconds = elapsedSeconds,
+                    lastConnectedAtMs = lastConnectedAtMs,
+                    liveLatencyMs = liveLatencyMs,
+                    connectionQuality = connectionQuality,
+                    isTestingPing = isTestingPing,
+                    onToggleConnect = { toggleConnection() },
+                    onSelectServerClick = { currentTab = NavTab.SERVERS },
+                    onPingClick = { testAllPings() },
+                    onRunLeakTest = { runLeakTest() },
+                    onViewLeakDetails = { showLeakDetailsScreen = true }
+                )
+                NavTab.SERVERS -> ServersScreen(
+                    configs = configs,
+                    subscriptions = subscriptions,
+                    selectedId = selectedId,
+                    vpnState = vpnState,
+                    searchQuery = searchQuery,
+                    showSearchBar = showSearchBar,
+                    protocolFilter = protocolFilter,
+                    sortMode = sortMode,
+                    isTestingPing = isTestingPing,
+                    testingIds = testingIds,
+                    pingCompleted = pingCompleted,
+                    pingTotal = pingTotal,
+                    onSearchChange = { searchQuery = it },
+                    onProtocolFilterChange = { protocolFilter = it },
+                    onSortModeChange = { sortMode = it },
+                    onCancelPingAll = { cancelPingAll() },
+                    onSelect = {
+                        selectedId = it.id
+                        repo.setSelectedId(it.id)
+                    },
+                    onQuickConnect = { toggleConnection(it) },
+                    onTestSingle = { testSinglePing(it) },
+                    onEdit = { editingConfig = it },
+                    onCopy = { cfg ->
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(android.content.ClipData.newPlainText("Nuvix Config", cfg.rawUri))
+                        Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                    },
+                    onShare = { cfg ->
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, cfg.rawUri)
+                        }
+                        context.startActivity(Intent.createChooser(share, "Share Config"))
+                    },
+                    onDelete = { deleteWithUndo(it) },
+                    onRemoveDead = { removeDeadServers() },
+                    onOpenSubs = { showSubDialog = true },
+                    onImportClipboard = { importFromClipboard() },
+                    onImportFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onOpenAdd = { showAddDialog = true }
+                )
+                NavTab.STATS -> StatisticsScreen(
+                    vpnState = vpnState,
+                    activeConfig = activeConfig,
+                    stats = trafficStats,
+                    elapsedSeconds = elapsedSeconds,
+                    totalServers = configs.size,
+                    totalSubs = subscriptions.size
+                )
+                NavTab.SETTINGS -> SettingsScreen(
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    dynamicColor = dynamicColor,
+                    onDynamicColorChange = onDynamicColorChange,
+                    accentPreset = accentPreset,
+                    onAccentChange = onAccentChange,
+                    onOpenSubs = { showSubDialog = true }
+                )
+            }
+        }
+    }
+
+    if (showAddSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAddSheet = false },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Add Server", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(4.dp))
+                SheetOptionRow(Icons.Rounded.CloudDownload, "Add / Manage Subscriptions") {
+                    showAddSheet = false
+                    showSubDialog = true
+                }
+                SheetOptionRow(Icons.Rounded.ContentPaste, "Import from Clipboard") {
+                    showAddSheet = false
+                    importFromClipboard()
+                }
+                SheetOptionRow(Icons.Rounded.FileOpen, "Import from File (.txt, .conf, .json)") {
+                    showAddSheet = false
+                    filePickerLauncher.launch(arrayOf("*/*"))
+                }
+                SheetOptionRow(Icons.Rounded.Add, "Paste Config Manually") {
+                    showAddSheet = false
+                    showAddDialog = true
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
     if (showAddDialog) {
         var textInput by remember { mutableStateOf("") }
         AlertDialog(
