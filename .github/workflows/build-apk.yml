@@ -22,13 +22,15 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK Licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - name: Install NDK
-        run: |
-          sdkmanager --install "ndk;27.2.12479018"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27d
+          add-to-path: false
 
       - name: Download libv2ray.aar (AndroidLibXrayLite)
         run: |
@@ -43,7 +45,7 @@ jobs:
           mkdir -p /tmp/hev-build/jni
           cp -r /tmp/hev-socks5-tunnel/* /tmp/hev-build/jni/
           cd /tmp/hev-build
-          $ANDROID_NDK_HOME/ndk-build \
+          "${{ steps.setup-ndk.outputs.ndk-path }}/ndk-build" \
             NDK_PROJECT_PATH=. \
             APP_BUILD_SCRIPT=jni/Android.mk \
             NDK_APPLICATION_MK=jni/Application.mk \
