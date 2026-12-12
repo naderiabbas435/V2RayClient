@@ -12,7 +12,6 @@ import androidx.core.content.ContextCompat
 import com.rayclient.v2ray.MainActivity
 import com.rayclient.v2ray.R
 import com.rayclient.v2ray.data.ConfigRepository
-import com.rayclient.v2ray.vpn.OpenVpnManager
 import com.rayclient.v2ray.vpn.V2RayVpnService
 import com.rayclient.v2ray.vpn.VpnState
 
@@ -29,30 +28,22 @@ class NuvixWidgetProvider : AppWidgetProvider() {
         if (intent.action == ACTION_WIDGET_TOGGLE) {
             val state = V2RayVpnService.vpnState.value
             if (state == VpnState.CONNECTED || state == VpnState.CONNECTING) {
-                if (V2RayVpnService.activeEngine.value == "OPENVPN") {
-                    OpenVpnManager.stop(context)
-                } else {
-                    val stopIntent = Intent(context, V2RayVpnService::class.java).apply {
-                        action = V2RayVpnService.ACTION_DISCONNECT
-                    }
-                    context.startService(stopIntent)
+                val stopIntent = Intent(context, V2RayVpnService::class.java).apply {
+                    action = V2RayVpnService.ACTION_DISCONNECT
                 }
+                context.startService(stopIntent)
             } else {
                 val repo = ConfigRepository(context)
                 val configs = repo.loadConfigs()
                 val selected = configs.find { it.id == repo.getSelectedId() } ?: configs.firstOrNull()
                 val prepare = VpnService.prepare(context)
                 if (selected != null && prepare == null) {
-                    if (selected.protocol.equals("OVPN", ignoreCase = true) || selected.ovpnConfig.isNotBlank()) {
-                        OpenVpnManager.start(context, selected)
-                    } else {
-                        val startIntent = Intent(context, V2RayVpnService::class.java).apply {
-                            action = V2RayVpnService.ACTION_CONNECT
-                            putExtra(V2RayVpnService.EXTRA_XRAY_JSON, selected.xrayJson)
-                            putExtra(V2RayVpnService.EXTRA_REMARK, selected.remark)
-                        }
-                        ContextCompat.startForegroundService(context, startIntent)
+                    val startIntent = Intent(context, V2RayVpnService::class.java).apply {
+                        action = V2RayVpnService.ACTION_CONNECT
+                        putExtra(V2RayVpnService.EXTRA_XRAY_JSON, selected.xrayJson)
+                        putExtra(V2RayVpnService.EXTRA_REMARK, selected.remark)
                     }
+                    ContextCompat.startForegroundService(context, startIntent)
                 } else {
                     val openApp = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
