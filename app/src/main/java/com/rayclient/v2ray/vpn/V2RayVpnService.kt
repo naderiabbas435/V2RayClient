@@ -1,0 +1,274 @@
+package com.rayclient.v2ray.vpn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import com.rayclient.v2ray.MainActivity
+import com.rayclient.v2ray.parser.V2RayConfigParser
+import hev.htproxy.TProxyService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import libv2ray.CoreCallbackHandler
+import libv2ray.CoreController
+import libv2ray.Libv2ray
+import java.io.File
+
+enum class VpnState {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    ERROR
+}
+
+data class TrafficStats(
+    val txBytes: Long = 0L,
+    val rxBytes: Long = 0L,
+    val txSpeedBps: Long = 0L,
+    val rxSpeedBps: Long = 0L
+)
+
+class V2RayVpnService : VpnService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var tunInterface: ParcelFileDescriptor? = null
+    private var coreController: CoreController? = null
+    private var statsJob: Job? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_DISCONNECT -> {
+                stopVpn()
+                return START_NOT_STICKY
+            }
+            ACTION_CONNECT -> {
+                val xrayJson = intent.getStringExtra(EXTRA_XRAY_JSON) ?: return START_NOT_STICKY
+                val remark = intent.getStringExtra(EXTRA_REMARK) ?: "V2Ray Server"
+                startForegroundNotification("Connecting to $remark...")
+                serviceScope.launch {
+                    startVpn(xrayJson, remark)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun startVpn(xrayJson: String, remark: String) {
+        try {
+            _vpnState.value = VpnState.CONNECTING
+            _statusMessage.value = "Starting Xray core..."
+
+            Libv2ray.initCoreEnv(filesDir.absolutePath, "")
+            val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
+                override fun startup(): Long = 0
+                override fun shutdown(): Long = 0
+                override fun onEmitStatus(status: Long, msg: String?): Long {
+                    if (!msg.isNullOrBlank()) {
+                        _statusMessage.value = msg
+                    }
+                    return 0
+                }
+            })
+            coreController = controller
+            controller.startLoop(xrayJson)
+
+            val builder = Builder()
+                .setSession(remark)
+                .setMtu(VPN_MTU)
+                .addAddress("10.0.0.2", 30)
+                .addRoute("0.0.0.0", 0)
+                .addDnsServer("1.1.1.1")
+                .addDnsServer("8.8.8.8")
+
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (_: Exception) {
+            }
+
+            val pfd = builder.establish() ?: throw IllegalStateException("Failed to establish TUN interface")
+            tunInterface = pfd
+
+            val tunnelConfig = File(filesDir, "tunnel.yml")
+            tunnelConfig.writeText(
+                "tunnel:
+  mtu: $VPN_MTU
+socks5:
+  port: ${V2RayConfigParser.SOCKS_PORT}
+  address: 127.0.0.1
+  udp: udp
+misc:
+  task-stack-size: 81920
+"
+            )
+
+            val started = TProxyService.TProxyStartService(tunnelConfig.absolutePath, pfd.fd)
+            if (!started) {
+                throw IllegalStateException("Failed to start tun2socks service")
+            }
+
+            _vpnState.value = VpnState.CONNECTED
+            _statusMessage.value = "Connected to $remark"
+            startForegroundNotification("Connected: $remark")
+            startStatsLoop()
+        } catch (e: Exception) {
+            _vpnState.value = VpnState.ERROR
+            _statusMessage.value = e.message ?: "Connection failed"
+            stopVpn()
+        }
+    }
+
+    private fun startStatsLoop() {
+        statsJob?.cancel()
+        statsJob = serviceScope.launch {
+            var prevTx = 0L
+            var prevRx = 0L
+            while (isActive && _vpnState.value == VpnState.CONNECTED) {
+                try {
+                    val stats = TProxyService.TProxyGetStats()
+                    if (stats.size >= 4) {
+                        val tx = stats[1]
+                        val rx = stats[3]
+                        val txSpeed = (tx - prevTx).coerceAtLeast(0L)
+                        val rxSpeed = (rx - prevRx).coerceAtLeast(0L)
+                        prevTx = tx
+                        prevRx = rx
+                        _trafficStats.value = TrafficStats(
+                            txBytes = tx,
+                            rxBytes = rx,
+                            txSpeedBps = txSpeed,
+                            rxSpeedBps = rxSpeed
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+                delay(1000)
+            }
+        }
+    }
+
+    private fun stopVpn() {
+        statsJob?.cancel()
+        statsJob = null
+
+        try {
+            if (TProxyService.TProxyIsRunning()) {
+                TProxyService.TProxyStopService()
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            tunInterface?.close()
+            tunInterface = null
+        } catch (_: Exception) {
+        }
+
+        try {
+            coreController?.stopLoop()
+            coreController = null
+        } catch (_: Exception) {
+        }
+
+        _trafficStats.value = TrafficStats()
+        if (_vpnState.value != VpnState.ERROR) {
+            _vpnState.value = VpnState.DISCONNECTED
+            _statusMessage.value = "Disconnected"
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onRevoke() {
+        stopVpn()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        stopVpn()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun startForegroundNotification(text: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "V2Ray VPN Status",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            manager.createNotificationChannel(channel)
+        }
+
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val disconnectIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, V2RayVpnService::class.java).apply { action = ACTION_DISCONNECT },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val notification = builder
+            .setContentTitle("V2RayClient")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentIntent(openIntent)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Disconnect",
+                    disconnectIntent
+                ).build()
+            )
+            .setOngoing(true)
+            .build()
+
+        startForeground(NOTIFICATION_ID, notification)
+    }
+
+    companion object {
+        const val ACTION_CONNECT = "com.rayclient.v2ray.CONNECT"
+        const val ACTION_DISCONNECT = "com.rayclient.v2ray.DISCONNECT"
+        const val EXTRA_XRAY_JSON = "extra_xray_json"
+        const val EXTRA_REMARK = "extra_remark"
+
+        private const val CHANNEL_ID = "v2ray_vpn_channel"
+        private const val NOTIFICATION_ID = 1001
+        private const val VPN_MTU = 8500
+
+        private val _vpnState = MutableStateFlow(VpnState.DISCONNECTED)
+        val vpnState: StateFlow<VpnState> = _vpnState.asStateFlow()
+
+        private val _statusMessage = MutableStateFlow("Ready")
+        val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+
+        private val _trafficStats = MutableStateFlow(TrafficStats())
+        val trafficStats: StateFlow<TrafficStats> = _trafficStats.asStateFlow()
+    }
+}

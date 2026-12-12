@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: |
+          sdkmanager --install "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
+
+      - name: Download libv2ray.aar (AndroidLibXrayLite)
+        run: |
+          mkdir -p app/libs
+          curl -fsSL -L -o app/libs/libv2ray.aar \
+            "https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar"
+          ls -lh app/libs/libv2ray.aar
+
+      - name: Build hev-socks5-tunnel native libraries
+        run: |
+          git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
+          mkdir -p /tmp/hev-build/jni
+          cp -r /tmp/hev-socks5-tunnel/* /tmp/hev-build/jni/
+          cd /tmp/hev-build
+          $ANDROID_NDK_HOME/ndk-build \
+            NDK_PROJECT_PATH=. \
+            APP_BUILD_SCRIPT=jni/Android.mk \
+            NDK_APPLICATION_MK=jni/Application.mk \
+            APP_ABI="arm64-v8a armeabi-v7a x86_64" \
+            -j$(nproc)
+          mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
+          cp -r libs/* "${GITHUB_WORKSPACE}/app/src/main/jniLibs/"
+          ls -R "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename and stage APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/V2RayClient-debug.apk
+          ls -lh dist/
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: V2RayClient-Debug-APK
+          path: dist/V2RayClient-debug.apk
+
+      - name: Create GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/V2RayClient-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

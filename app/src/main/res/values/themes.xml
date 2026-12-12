@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.V2RayClient" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
