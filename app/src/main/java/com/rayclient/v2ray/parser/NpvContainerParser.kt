@@ -1,8 +1,8 @@
 package com.rayclient.v2ray.parser
 
+import android.os.Build
 import android.util.Base64
 import com.rayclient.v2ray.model.V2RayConfig
-import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import javax.crypto.Cipher
@@ -30,40 +30,46 @@ object NpvContainerParser {
         val trimmed = rawText.trim()
         return lowerName.endsWith(".npvt") ||
             lowerName.endsWith(".npvs") ||
-            trimmed.startsWith("NPVT1", ignoreCase = false) ||
-            trimmed.startsWith("NPVTSUB1", ignoreCase = false) ||
-            trimmed.startsWith("NPVO1", ignoreCase = false) ||
-            trimmed.startsWith("NPVS", ignoreCase = false) ||
-            trimmed.startsWith("NPVT-ENC:", ignoreCase = true) ||
+            trimmed.startsWith("NPVT1") ||
+            trimmed.startsWith("NPVTSUB1") ||
+            trimmed.startsWith("NPVO1") ||
             trimmed.startsWith("NPVS-ENC:", ignoreCase = true) ||
+            trimmed.startsWith("NPVT-ENC:", ignoreCase = true) ||
             trimmed.contains("npvs1:")
     }
 
     fun inspectAndParse(fileName: String, rawBytes: ByteArray): NpvImportResult {
         val fileType = if (fileName.lowercase().endsWith(".npvt")) "NPVT" else "NPVS"
         val displayBase = fileName.substringBeforeLast('.').ifBlank { fileType }
-        val text = rawBytes.toString(StandardCharsets.UTF_8).trim()
+        val text = rawBytes.toString(StandardCharsets.UTF_8).removePrefix("\uFEFF").trim()
 
-        // 1. Check for explicit password-protected JSON or prefixed containers
+        // 1. Try open / unencrypted extraction FIRST (NPVO1, JSON, Base64, share links)
+        if (!looksPasswordProtected(text, rawBytes)) {
+            val openConfigs = tryExtractOpenConfigs(text, fileType, displayBase, locked = false)
+            if (openConfigs.isNotEmpty()) {
+                return NpvImportResult.Success(openConfigs)
+            }
+        }
+
+        // 2. Check for genuine password-protected envelopes
         if (looksPasswordProtected(text, rawBytes)) {
             return NpvImportResult.NeedsPassword(
                 fileType = fileType,
                 fileName = fileName,
                 rawBytes = rawBytes,
-                hint = "This $fileType file is password/code protected."
+                hint = "This $fileType file is password-protected. Enter the password or code to unlock it."
             )
         }
 
-        // 2. Try parsing open NPVO1 / JSON / Base64 / share links
-        val openConfigs = tryExtractOpenConfigs(text, fileType, displayBase, locked = false)
-        if (openConfigs.isNotEmpty()) {
-            return NpvImportResult.Success(openConfigs)
+        // 3. Proprietary NapsternetV White-Box NPVT1 / NPVTSUB1 format (uses app tables, NOT a user password)
+        if (text.startsWith("NPVT1") || text.startsWith("NPVTSUB1")) {
+            return NpvImportResult.Error(
+                "This NPVT1 file uses NapsternetV proprietary white-box encryption (not a user password) and cannot be decrypted outside NapsternetV. Please export as Open NPV (NPVO1) or standard proxy links."
+            )
         }
 
-        // 3. Legacy NPVT1 / NPVTSUB1 or binary NPVS container: prompt for password/code if locked
-        if (text.startsWith("NPVT1") || text.startsWith("NPVTSUB1") || text.startsWith("NPVS") ||
-            rawBytes.any { it < 0x09 }
-        ) {
+        // 4. Unknown binary NPVS envelope that may be password-protected
+        if (text.startsWith("NPVS") || rawBytes.any { it in 0..8 }) {
             return NpvImportResult.NeedsPassword(
                 fileType = fileType,
                 fileName = fileName,
@@ -72,7 +78,7 @@ object NpvContainerParser {
             )
         }
 
-        return NpvImportResult.Error("Unsupported or corrupted $fileType file.")
+        return NpvImportResult.Error("Could not parse $fileType file: unsupported or corrupted structure.")
     }
 
     fun decryptWithPassword(
@@ -85,19 +91,20 @@ object NpvContainerParser {
             return NpvImportResult.Error("Please enter a password or code.")
         }
         val displayBase = fileName.substringBeforeLast('.').ifBlank { fileType }
-        val text = rawBytes.toString(StandardCharsets.UTF_8).trim()
+        val text = rawBytes.toString(StandardCharsets.UTF_8).removePrefix("\uFEFF").trim()
 
-        // Try JSON encrypted container: {"salt":..., "iv":..., "data":..., "iterations":...}
+        // 1. JSON encrypted container: {"salt":..., "iv"/"nonce":..., "data"/"ciphertext":..., "iterations":...}
         if (text.startsWith("{")) {
             val decrypted = tryDecryptJsonEnvelope(text, password)
             if (decrypted != null) {
                 val cfgs = tryExtractOpenConfigs(decrypted, fileType, displayBase, locked = true)
                 if (cfgs.isNotEmpty()) return NpvImportResult.Success(cfgs)
+                return NpvImportResult.Error("Decrypted successfully, but no valid server config was found inside.")
             }
             return NpvImportResult.Error("Incorrect password or code. Please try again.")
         }
 
-        // Try prefixed encrypted container: NPVS-ENC:<base64> or NPVT-ENC:<base64>
+        // 2. Prefixed encrypted container: NPVS-ENC:<base64> or NPVT-ENC:<base64>
         if (text.startsWith("NPVS-ENC:", ignoreCase = true) || text.startsWith("NPVT-ENC:", ignoreCase = true)) {
             val payloadB64 = text.substringAfter(":").trim()
             val decoded = runCatching { Base64.decode(payloadB64, Base64.DEFAULT) }.getOrNull()
@@ -111,19 +118,16 @@ object NpvContainerParser {
             return NpvImportResult.Error("Incorrect password or code. Please try again.")
         }
 
-        // Try OpenSSL "Salted__" format or generic PBKDF2 [16-byte salt][12-byte iv][ciphertext+tag]
+        // 3. Binary / Base64 salted blob (PBKDF2-HMAC-SHA256 + AES-GCM / ChaCha20-Poly1305 / AES-CBC)
         val rawDecoded = runCatching { Base64.decode(text, Base64.DEFAULT) }.getOrNull() ?: rawBytes
         val decryptedBlob = tryDecryptSaltedBlob(rawDecoded, password)
         if (decryptedBlob != null) {
             val cfgs = tryExtractOpenConfigs(decryptedBlob, fileType, displayBase, locked = true)
             if (cfgs.isNotEmpty()) return NpvImportResult.Success(cfgs)
+            return NpvImportResult.Error("Decrypted successfully, but no supported proxy config was found.")
         }
 
-        if (text.startsWith("NPVT1") || text.startsWith("NPVTSUB1")) {
-            return NpvImportResult.Error("Incorrect code, or this NPVT1 file uses a proprietary NapsternetV app-locked key.")
-        }
-
-        return NpvImportResult.Error("Incorrect password or code. Please try again.")
+        return NpvImportResult.Error("Incorrect password or unsupported encryption format.")
     }
 
     private fun looksPasswordProtected(text: String, rawBytes: ByteArray): Boolean {
@@ -133,12 +137,12 @@ object NpvContainerParser {
         if (text.startsWith("{")) {
             val obj = runCatching { JSONObject(text) }.getOrNull() ?: return false
             if (obj.optBoolean("encrypted", false) || obj.optBoolean("locked", false) ||
-                (obj.has("salt") && obj.has("data")) || (obj.has("iv") && obj.has("ciphertext"))
+                (obj.has("salt") && (obj.has("data") || obj.has("ciphertext")))
             ) {
                 return true
             }
         }
-        if (text.startsWith("U2FsdGVkX1")) return true // Base64 "Salted__"
+        if (text.startsWith("U2FsdGVkX1")) return true
         if (rawBytes.size > 16 && rawBytes.copyOfRange(0, 8).contentEquals("Salted__".toByteArray())) return true
         return false
     }
@@ -153,21 +157,36 @@ object NpvContainerParser {
             val algo = obj.optString("cipher", "AES-GCM").uppercase()
             if (saltStr.isEmpty() || ivStr.isEmpty() || dataStr.isEmpty()) return null
 
-            val salt = Base64.decode(saltStr, Base64.DEFAULT)
-            val iv = Base64.decode(ivStr, Base64.DEFAULT)
-            val cipherBytes = Base64.decode(dataStr, Base64.DEFAULT)
+            val salt = decodeFlexibleB64(saltStr) ?: return null
+            val iv = decodeFlexibleB64(ivStr) ?: return null
+            val cipherBytes = decodeFlexibleB64(dataStr) ?: return null
 
             val keyBytes = derivePbkdf2(password, salt, iterations, 256)
-            val keySpec = SecretKeySpec(keyBytes, "AES")
-
-            val plain = if (algo.contains("CBC")) {
-                val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                c.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
-                c.doFinal(cipherBytes)
-            } else {
-                val c = Cipher.getInstance("AES/GCM/NoPadding")
-                c.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, iv))
-                c.doFinal(cipherBytes)
+            val plain = when {
+                algo.contains("CHACHA") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    val keySpec = SecretKeySpec(keyBytes, "ChaCha20")
+                    val c = Cipher.getInstance("ChaCha20-Poly1305")
+                    c.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
+                    c.doFinal(cipherBytes)
+                }
+                algo.contains("CBC") -> {
+                    val keySpec = SecretKeySpec(keyBytes, "AES")
+                    val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                    c.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
+                    c.doFinal(cipherBytes)
+                }
+                algo.contains("CTR") -> {
+                    val keySpec = SecretKeySpec(keyBytes, "AES")
+                    val c = Cipher.getInstance("AES/CTR/NoPadding")
+                    c.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
+                    c.doFinal(cipherBytes)
+                }
+                else -> {
+                    val keySpec = SecretKeySpec(keyBytes, "AES")
+                    val c = Cipher.getInstance("AES/GCM/NoPadding")
+                    c.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, iv))
+                    c.doFinal(cipherBytes)
+                }
             }
             String(plain, StandardCharsets.UTF_8)
         } catch (_: Exception) {
@@ -176,34 +195,56 @@ object NpvContainerParser {
     }
 
     private fun tryDecryptSaltedBlob(blob: ByteArray, password: String): String? {
-        // Format A: [16-byte salt][12-byte GCM IV][ciphertext + 16-byte tag]
+        val iterCandidates = listOf(100000, 10000, 65536)
+        // Format A: [16-byte salt][12-byte IV][ciphertext + 16-byte tag] (AES-GCM or ChaCha20-Poly1305)
         if (blob.size > 44) {
-            val res = runCatching {
-                val salt = blob.copyOfRange(0, 16)
-                val iv = blob.copyOfRange(16, 28)
-                val ct = blob.copyOfRange(28, blob.size)
-                val key = SecretKeySpec(derivePbkdf2(password, salt, 100000, 256), "AES")
-                val c = Cipher.getInstance("AES/GCM/NoPadding")
-                c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-                String(c.doFinal(ct), StandardCharsets.UTF_8)
-            }.getOrNull()
-            if (res != null && looksLikeConfigText(res)) return res
+            val salt = blob.copyOfRange(0, 16)
+            val iv = blob.copyOfRange(16, 28)
+            val ct = blob.copyOfRange(28, blob.size)
+            for (iters in iterCandidates) {
+                val keyBytes = runCatching { derivePbkdf2(password, salt, iters, 256) }.getOrNull() ?: continue
+                val gcmRes = runCatching {
+                    val c = Cipher.getInstance("AES/GCM/NoPadding")
+                    c.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                    String(c.doFinal(ct), StandardCharsets.UTF_8)
+                }.getOrNull()
+                if (gcmRes != null && looksLikeConfigText(gcmRes)) return gcmRes
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val chachaRes = runCatching {
+                        val c = Cipher.getInstance("ChaCha20-Poly1305")
+                        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "ChaCha20"), IvParameterSpec(iv))
+                        String(c.doFinal(ct), StandardCharsets.UTF_8)
+                    }.getOrNull()
+                    if (chachaRes != null && looksLikeConfigText(chachaRes)) return chachaRes
+                }
+            }
         }
         // Format B: OpenSSL "Salted__" + 8-byte salt + AES-256-CBC
         if (blob.size > 32 && blob.copyOfRange(0, 8).contentEquals("Salted__".toByteArray())) {
-            val res = runCatching {
-                val salt = blob.copyOfRange(8, 16)
-                val ct = blob.copyOfRange(16, blob.size)
-                val keyAndIv = derivePbkdf2(password, salt, 10000, 384)
-                val key = SecretKeySpec(keyAndIv.copyOfRange(0, 32), "AES")
-                val iv = IvParameterSpec(keyAndIv.copyOfRange(32, 48))
-                val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                c.init(Cipher.DECRYPT_MODE, key, iv)
-                String(c.doFinal(ct), StandardCharsets.UTF_8)
-            }.getOrNull()
-            if (res != null && looksLikeConfigText(res)) return res
+            val salt = blob.copyOfRange(8, 16)
+            val ct = blob.copyOfRange(16, blob.size)
+            for (iters in listOf(10000, 100000)) {
+                val res = runCatching {
+                    val keyAndIv = derivePbkdf2(password, salt, iters, 384)
+                    val key = SecretKeySpec(keyAndIv.copyOfRange(0, 32), "AES")
+                    val iv = IvParameterSpec(keyAndIv.copyOfRange(32, 48))
+                    val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                    c.init(Cipher.DECRYPT_MODE, key, iv)
+                    String(c.doFinal(ct), StandardCharsets.UTF_8)
+                }.getOrNull()
+                if (res != null && looksLikeConfigText(res)) return res
+            }
         }
         return null
+    }
+
+    private fun decodeFlexibleB64(input: String): ByteArray? {
+        return runCatching {
+            val clean = input.trim().replace("-", "+").replace("_", "/")
+            val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
+            Base64.decode(padded, Base64.DEFAULT)
+        }.getOrNull()
     }
 
     private fun derivePbkdf2(password: String, salt: ByteArray, iterations: Int, keyBits: Int): ByteArray {
@@ -214,9 +255,11 @@ object NpvContainerParser {
 
     private fun looksLikeConfigText(s: String): Boolean {
         val t = s.trim()
-        return t.startsWith("{") || t.contains("vless://") || t.contains("vmess://") ||
-            t.contains("trojan://") || t.contains("ss://") || t.contains("socks5://") ||
-            t.contains("NPVO1") || t.contains("[Interface]")
+        return t.startsWith("{") || t.startsWith("[") ||
+            t.contains("vless://") || t.contains("vmess://") ||
+            t.contains("trojan://") || t.contains("ss://") ||
+            t.contains("socks5://") || t.contains("wg://") ||
+            t.contains("NPVO1") || t.contains("[Interface]") || t.contains("remote ")
     }
 
     private fun tryExtractOpenConfigs(
@@ -231,9 +274,8 @@ object NpvContainerParser {
             text = if (after.startsWith("{") || after.startsWith("[")) after else decodeB64Text(after)
         }
 
-        // Try direct Base64 decode if not JSON/links yet
         if (!text.startsWith("{") && !text.startsWith("[") &&
-            !text.contains("://") && !text.contains("[Interface]")
+            !text.contains("://") && !text.contains("[Interface]") && !text.contains("remote ")
         ) {
             val b64 = decodeB64Text(text)
             if (looksLikeConfigText(b64)) {
@@ -243,11 +285,9 @@ object NpvContainerParser {
 
         val results = mutableListOf<V2RayConfig>()
 
-        // Case 1: JSON object or array (NPVO1 / Xray / container JSON)
         if (text.startsWith("{")) {
             val obj = runCatching { JSONObject(text) }.getOrNull()
             if (obj != null) {
-                // Embedded share links list
                 val linksArr = obj.optJSONArray("links") ?: obj.optJSONArray("configs") ?: obj.optJSONArray("servers")
                 if (linksArr != null) {
                     for (i in 0 until linksArr.length()) {
@@ -270,7 +310,6 @@ object NpvContainerParser {
                         }
                     }
                 }
-                // Single Xray JSON
                 if (results.isEmpty() && obj.has("outbounds")) {
                     V2RayConfigParser.parseSingleUri(text)?.let { cfg ->
                         results.add(wrapAsNpvConfig(cfg, containerProtocol, defaultName, locked))
@@ -279,7 +318,6 @@ object NpvContainerParser {
             }
         }
 
-        // Case 2: Standard URI lines inside container
         if (results.isEmpty()) {
             val parsed = V2RayConfigParser.parseMultiple(text, defaultName)
             parsed.forEach { cfg ->

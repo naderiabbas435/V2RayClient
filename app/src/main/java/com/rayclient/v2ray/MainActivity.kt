@@ -354,6 +354,13 @@ fun NuvixApp(
                 V2RayVpnService.appendOvpnLog("ERROR: $errorMessage")
                 if (activeEngine == "OVPN") {
                     V2RayVpnService.setExternalState(VpnState.ERROR, errorMessage)
+                    val lower = errorMessage.lowercase()
+                    if (lower.contains("auth") || lower.contains("username") || lower.contains("password")) {
+                        val activeCfg = configs.find { it.id == selectedId }
+                        if (activeCfg != null && activeCfg.protocol == "OVPN") {
+                            pendingOvpnAuthConfig = activeCfg
+                        }
+                    }
                 }
             }
             override fun onSpeedUpdate(downloadBytes: Long, uploadBytes: Long, downloadSpeed: Long, uploadSpeed: Long) {
@@ -368,12 +375,6 @@ fun NuvixApp(
     fun startVpnService(config: V2RayConfig) {
         scope.launch {
             if (config.protocol == "OVPN") {
-                if (V2RayConfigParser.ovpnRequiresUserPass(config.rawUri) &&
-                    (config.ovpnUsername.isBlank() || config.ovpnPassword.isBlank())
-                ) {
-                    pendingOvpnAuthConfig = config
-                    return@launch
-                }
                 if (activeEngine == "XRAY" && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
                     context.startService(Intent(context, V2RayVpnService::class.java).apply {
                         action = V2RayVpnService.ACTION_DISCONNECT
@@ -393,12 +394,13 @@ fun NuvixApp(
                 V2RayVpnService.setExternalState(VpnState.CONNECTING, "Starting OpenVPN...", config.remark)
                 try {
                     bongoVpn.attachFromString(config.rawUri, config.ovpnUsername, config.ovpnPassword)
-                    if (bongoVpn.hasVpnPermission()) {
+                    val prepareIntent = VpnService.prepare(context)
+                    if (prepareIntent == null || bongoVpn.hasVpnPermission()) {
                         V2RayVpnService.appendOvpnLog("Starting OpenVPN engine...")
                         bongoVpn.startVpn()
                     } else {
                         V2RayVpnService.appendOvpnLog("Requesting VPN permission...")
-                        bongoVpn.requestVpnPermission()
+                        vpnPermissionLauncher.launch(prepareIntent)
                     }
                 } catch (e: Exception) {
                     val msg = e.message ?: "Failed to start OpenVPN"
@@ -1095,7 +1097,7 @@ fun NuvixApp(
             },
             confirmButton = {
                 Button(
-                    enabled = userInput.isNotBlank() && passInput.isNotBlank(),
+                    enabled = userInput.isNotBlank() || passInput.isNotBlank(),
                     onClick = {
                         val updatedCfg = targetCfg.copy(
                             ovpnUsername = userInput.trim(),
