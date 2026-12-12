@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.rayclient.v2ray.MainActivity
 import com.rayclient.v2ray.parser.V2RayConfigParser
+import com.rayclient.v2ray.widget.NuvixWidgetProvider
 import hev.htproxy.TProxyService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +58,9 @@ class V2RayVpnService : VpnService() {
             ACTION_CONNECT -> {
                 val xrayJson = intent.getStringExtra(EXTRA_XRAY_JSON) ?: return START_NOT_STICKY
                 val remark = intent.getStringExtra(EXTRA_REMARK) ?: "Nuvix Server"
+                _activeServerName.value = remark
                 startForegroundNotification("Connecting to $remark...")
+                NuvixWidgetProvider.updateAllWidgets(this)
                 serviceScope.launch {
                     startVpn(xrayJson, remark)
                 }
@@ -70,6 +73,8 @@ class V2RayVpnService : VpnService() {
         try {
             _vpnState.value = VpnState.CONNECTING
             _statusMessage.value = "Starting Xray core..."
+            _connectedSinceMs.value = 0L
+            NuvixWidgetProvider.updateAllWidgets(this)
 
             Libv2ray.initCoreEnv(filesDir.absolutePath, "")
             val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
@@ -129,13 +134,17 @@ class V2RayVpnService : VpnService() {
                 throw IllegalStateException("Failed to start tun2socks service")
             }
 
+            _connectedSinceMs.value = System.currentTimeMillis()
             _vpnState.value = VpnState.CONNECTED
             _statusMessage.value = "Connected to $remark"
             startForegroundNotification("Connected: $remark")
+            NuvixWidgetProvider.updateAllWidgets(this)
             startStatsLoop()
         } catch (e: Exception) {
             _vpnState.value = VpnState.ERROR
             _statusMessage.value = e.message ?: "Connection failed"
+            _connectedSinceMs.value = 0L
+            NuvixWidgetProvider.updateAllWidgets(this)
             stopVpn()
         }
     }
@@ -193,10 +202,12 @@ class V2RayVpnService : VpnService() {
         }
 
         _trafficStats.value = TrafficStats()
+        _connectedSinceMs.value = 0L
         if (_vpnState.value != VpnState.ERROR) {
             _vpnState.value = VpnState.DISCONNECTED
             _statusMessage.value = "Disconnected"
         }
+        NuvixWidgetProvider.updateAllWidgets(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -280,5 +291,11 @@ class V2RayVpnService : VpnService() {
 
         private val _trafficStats = MutableStateFlow(TrafficStats())
         val trafficStats: StateFlow<TrafficStats> = _trafficStats.asStateFlow()
+
+        private val _connectedSinceMs = MutableStateFlow(0L)
+        val connectedSinceMs: StateFlow<Long> = _connectedSinceMs.asStateFlow()
+
+        private val _activeServerName = MutableStateFlow("No Server Selected")
+        val activeServerName: StateFlow<String> = _activeServerName.asStateFlow()
     }
 }

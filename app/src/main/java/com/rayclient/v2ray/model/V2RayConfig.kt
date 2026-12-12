@@ -96,3 +96,15 @@ data class SubscriptionItem(
         }
     }
 }
+
+enum class ThemeMode {
+    SYSTEM, DARK, LIGHT
+}
+
+enum class AccentPreset(val label: String, val primaryHex: Long, val secondaryHex: Long) {
+    OCEAN("Ocean Cyan", 0xFF0EA5E9, 0xFF38BDF8),
+    SAMSUNG("One Blue", 0xFF2563EB, 0xFF60A5FA),
+    EMERALD("Emerald", 0xFF10B981, 0xFF34D399),
+    VIOLET("Violet", 0xFF8B5CF6, 0xFFA78BFA),
+    CORAL("Coral", 0xFFF43F5E, 0xFFFB7185)
+}

@@ -1,3 +1,3 @@
 # Nuvix VPN
 
-کلاینت اندروید V2Ray / Xray بر پایه **Xray-core** (`AndroidLibXrayLite`) و **hev-socks5-tunnel** با پشتیبانی از لینک سابسکریپشن (Subscription)، کانفیگ‌های تکی و ساخت خودکار APK در گیت‌هاب.
+کلاینت مدرن اندروید V2Ray / Xray با طراحی **Material You** و الهام از **Samsung One UI**، پشتیبانی از ویجت صفحه اصلی، تم تاریک/روشن، رنگ‌بندی پویا و ساخت خودکار APK در گیت‌هاب.

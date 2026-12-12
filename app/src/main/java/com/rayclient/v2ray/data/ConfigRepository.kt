@@ -1,7 +1,9 @@
 package com.rayclient.v2ray.data
 
 import android.content.Context
+import com.rayclient.v2ray.model.AccentPreset
 import com.rayclient.v2ray.model.SubscriptionItem
+import com.rayclient.v2ray.model.ThemeMode
 import com.rayclient.v2ray.model.V2RayConfig
 import com.rayclient.v2ray.parser.V2RayConfigParser
 
@@ -39,9 +41,44 @@ class ConfigRepository(context: Context) {
         prefs.edit().putString(KEY_SELECTED_ID, id).apply()
     }
 
+    fun getThemeMode(): ThemeMode {
+        val name = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        return try {
+            ThemeMode.valueOf(name ?: ThemeMode.SYSTEM.name)
+        } catch (_: Exception) {
+            ThemeMode.SYSTEM
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
+
+    fun getDynamicColor(): Boolean = prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
+
+    fun setDynamicColor(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+    }
+
+    fun getAccentPreset(): AccentPreset {
+        val name = prefs.getString(KEY_ACCENT, AccentPreset.OCEAN.name)
+        return try {
+            AccentPreset.valueOf(name ?: AccentPreset.OCEAN.name)
+        } catch (_: Exception) {
+            AccentPreset.OCEAN
+        }
+    }
+
+    fun setAccentPreset(preset: AccentPreset) {
+        prefs.edit().putString(KEY_ACCENT, preset.name).apply()
+    }
+
     companion object {
         private const val KEY_CONFIGS = "configs_json"
         private const val KEY_SUBS = "subscriptions_json"
         private const val KEY_SELECTED_ID = "selected_config_id"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_ACCENT = "accent_preset"
     }
 }

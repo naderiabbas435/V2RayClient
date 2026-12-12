@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Nuvix VPN</string>
+    <string name="widget_description">Quick connect and status for Nuvix VPN</string>
 </resources>
