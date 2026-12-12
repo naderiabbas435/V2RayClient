@@ -36,7 +36,7 @@ object NpvContainerParser {
             trimmed.startsWith("NPVS", ignoreCase = false) ||
             trimmed.startsWith("NPVT-ENC:", ignoreCase = true) ||
             trimmed.startsWith("NPVS-ENC:", ignoreCase = true) ||
-            trimmed.contains(""npvs1:")
+            trimmed.contains("npvs1:")
     }
 
     fun inspectAndParse(fileName: String, rawBytes: ByteArray): NpvImportResult {

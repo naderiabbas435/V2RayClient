@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.app.Activity
 import android.net.VpnService
 import android.provider.OpenableColumns
 import ai.bongotech.bongovpn.BongoVpn

@@ -486,8 +486,7 @@ object V2RayConfigParser {
         }.toMutableList()
         if (!updatedRemote) lines.add(0, "remote $host $port")
         if (!updatedProto) lines.add(0, "proto $proto")
-        return lines.joinToString("
-")
+        return lines.joinToString(System.lineSeparator())
     }
 
     private fun encParam(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
