@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "V2RayClient"
+rootProject.name = "NuvixVPN"
 include(":app")

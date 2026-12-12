@@ -56,7 +56,7 @@ class V2RayVpnService : VpnService() {
             }
             ACTION_CONNECT -> {
                 val xrayJson = intent.getStringExtra(EXTRA_XRAY_JSON) ?: return START_NOT_STICKY
-                val remark = intent.getStringExtra(EXTRA_REMARK) ?: "V2Ray Server"
+                val remark = intent.getStringExtra(EXTRA_REMARK) ?: "Nuvix Server"
                 startForegroundNotification("Connecting to $remark...")
                 serviceScope.launch {
                     startVpn(xrayJson, remark)
@@ -93,6 +93,10 @@ class V2RayVpnService : VpnService() {
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setMetered(false)
+            }
+
             try {
                 builder.addDisallowedApplication(packageName)
             } catch (_: Exception) {
@@ -112,6 +116,11 @@ class V2RayVpnService : VpnService() {
                     appendLine("  udp: udp")
                     appendLine("misc:")
                     appendLine("  task-stack-size: 81920")
+                    appendLine("  tcp-buffer-size: 65536")
+                    appendLine("  udp-recv-buffer-size: 524288")
+                    appendLine("  udp-copy-buffer-nums: 10")
+                    appendLine("  connect-timeout: 5000")
+                    appendLine("  read-write-timeout: 60000")
                 }
             )
 
@@ -208,7 +217,7 @@ class V2RayVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "V2Ray VPN Status",
+                "Nuvix VPN Status",
                 NotificationManager.IMPORTANCE_LOW
             )
             manager.createNotificationChannel(channel)
@@ -236,7 +245,7 @@ class V2RayVpnService : VpnService() {
         }
 
         val notification = builder
-            .setContentTitle("V2RayClient")
+            .setContentTitle("Nuvix VPN")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(openIntent)
@@ -259,9 +268,9 @@ class V2RayVpnService : VpnService() {
         const val EXTRA_XRAY_JSON = "extra_xray_json"
         const val EXTRA_REMARK = "extra_remark"
 
-        private const val CHANNEL_ID = "v2ray_vpn_channel"
+        private const val CHANNEL_ID = "nuvix_vpn_channel"
         private const val NOTIFICATION_ID = 1001
-        private const val VPN_MTU = 8500
+        private const val VPN_MTU = 1500
 
         private val _vpnState = MutableStateFlow(VpnState.DISCONNECTED)
         val vpnState: StateFlow<VpnState> = _vpnState.asStateFlow()

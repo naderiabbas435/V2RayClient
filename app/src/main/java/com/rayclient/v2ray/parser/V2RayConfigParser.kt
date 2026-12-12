@@ -136,6 +136,7 @@ object V2RayConfigParser {
         val stream = JSONObject().apply {
             put("network", network)
             put("security", tls)
+            put("sockopt", defaultSockopt())
             if (tls == "tls") {
                 put("tlsSettings", JSONObject().apply {
                     val serverName = sni.ifEmpty { wsHost.ifEmpty { host } }
@@ -263,6 +264,7 @@ object V2RayConfigParser {
             put("tag", "proxy")
             put("protocol", "shadowsocks")
             put("settings", JSONObject().put("servers", JSONArray().put(serverObj)))
+            put("streamSettings", JSONObject().put("sockopt", defaultSockopt()))
         }
 
         return V2RayConfig(
@@ -285,6 +287,7 @@ object V2RayConfigParser {
         return JSONObject().apply {
             put("network", network)
             put("security", security)
+            put("sockopt", defaultSockopt())
             when (security) {
                 "tls" -> put("tlsSettings", JSONObject().apply {
                     if (sni.isNotEmpty()) put("serverName", sni)
@@ -322,6 +325,11 @@ object V2RayConfigParser {
         }
     }
 
+    private fun defaultSockopt(): JSONObject = JSONObject().apply {
+        put("tcpKeepAliveInterval", 15)
+        put("tcpNoDelay", true)
+    }
+
     private fun defaultInbounds(): JSONArray = JSONArray().apply {
         put(JSONObject().apply {
             put("tag", "socks-in")
@@ -348,12 +356,24 @@ object V2RayConfigParser {
     private fun wrapXrayConfig(proxyOutbound: JSONObject): String {
         val root = JSONObject().apply {
             put("log", JSONObject().put("loglevel", "warning"))
+            put("policy", JSONObject().apply {
+                put("levels", JSONObject().apply {
+                    put("0", JSONObject().apply {
+                        put("handshake", 6)
+                        put("connIdle", 300)
+                        put("uplinkOnly", 2)
+                        put("downlinkOnly", 5)
+                        put("bufferSize", 512)
+                    })
+                })
+            })
             put("inbounds", defaultInbounds())
             put("outbounds", JSONArray().apply {
                 put(proxyOutbound)
                 put(JSONObject().apply {
                     put("tag", "direct")
                     put("protocol", "freedom")
+                    put("streamSettings", JSONObject().put("sockopt", defaultSockopt()))
                 })
                 put(JSONObject().apply {
                     put("tag", "block")

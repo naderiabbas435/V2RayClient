@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,22 +24,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.rayclient.v2ray.data.ConfigRepository
+import com.rayclient.v2ray.data.SubscriptionFetcher
+import com.rayclient.v2ray.model.SubscriptionItem
 import com.rayclient.v2ray.model.V2RayConfig
 import com.rayclient.v2ray.parser.V2RayConfigParser
 import com.rayclient.v2ray.vpn.TrafficStats
@@ -55,10 +62,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFF4F8EF7),
+                    primary = Color(0xFF38BDF8),
                     secondary = Color(0xFF34D399),
-                    background = Color(0xFF0F172A),
-                    surface = Color(0xFF1E293B),
+                    background = Color(0xFF0B1120),
+                    surface = Color(0xFF162032),
                     onBackground = Color(0xFFF8FAFC),
                     onSurface = Color(0xFFF8FAFC)
                 )
@@ -67,7 +74,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    V2RayClientScreen()
+                    NuvixVpnScreen()
                 }
             }
         }
@@ -76,15 +83,19 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun V2RayClientScreen() {
+fun NuvixVpnScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = remember { ConfigRepository(context) }
 
     var configs by remember { mutableStateOf(repo.loadConfigs()) }
+    var subscriptions by remember { mutableStateOf(repo.loadSubscriptions()) }
     var selectedId by remember { mutableStateOf(repo.getSelectedId() ?: configs.firstOrNull()?.id) }
+
     var showAddDialog by remember { mutableStateOf(false) }
+    var showSubDialog by remember { mutableStateOf(false) }
     var isTestingPing by remember { mutableStateOf(false) }
+    var isUpdatingSubs by remember { mutableStateOf(false) }
 
     val vpnState by V2RayVpnService.vpnState.collectAsState()
     val statusMsg by V2RayVpnService.statusMessage.collectAsState()
@@ -163,12 +174,87 @@ fun V2RayClientScreen() {
 
     fun importFromClipboard() {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
         if (clipText.isNullOrBlank()) {
             Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             return
         }
+        if (clipText.startsWith("http://", ignoreCase = true) || clipText.startsWith("https://", ignoreCase = true)) {
+            showSubDialog = true
+            Toast.makeText(context, "Subscription URL detected - paste in Subscription dialog", Toast.LENGTH_SHORT).show()
+            return
+        }
         importText(clipText)
+    }
+
+    fun addSubscription(name: String, url: String) {
+        if (url.isBlank()) return
+        isUpdatingSubs = true
+        val sub = SubscriptionItem(
+            name = name.ifBlank { "Subscription ${subscriptions.size + 1}" },
+            url = url.trim()
+        )
+        scope.launch(Dispatchers.IO) {
+            try {
+                val fetched = SubscriptionFetcher.fetchConfigs(sub.url, sub.id)
+                withContext(Dispatchers.Main) {
+                    if (fetched.isEmpty()) {
+                        Toast.makeText(context, "No configs found in subscription", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val updatedSubs = subscriptions + sub
+                        val updatedConfigs = configs + fetched
+                        subscriptions = updatedSubs
+                        configs = updatedConfigs
+                        repo.saveSubscriptions(updatedSubs)
+                        repo.saveConfigs(updatedConfigs)
+                        if (selectedId == null) {
+                            selectedId = fetched.first().id
+                            repo.setSelectedId(selectedId)
+                        }
+                        Toast.makeText(context, "Added ${fetched.size} configs from subscription", Toast.LENGTH_SHORT).show()
+                    }
+                    isUpdatingSubs = false
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    isUpdatingSubs = false
+                }
+            }
+        }
+    }
+
+    fun updateAllSubscriptions() {
+        if (subscriptions.isEmpty() || isUpdatingSubs) return
+        isUpdatingSubs = true
+        scope.launch(Dispatchers.IO) {
+            var currentConfigs = configs
+            var totalUpdated = 0
+            val updatedSubs = subscriptions.map { sub ->
+                try {
+                    val fetched = SubscriptionFetcher.fetchConfigs(sub.url, sub.id)
+                    if (fetched.isNotEmpty()) {
+                        currentConfigs = currentConfigs.filterNot { it.subscriptionId == sub.id } + fetched
+                        totalUpdated += fetched.size
+                        sub.copy(lastUpdatedMs = System.currentTimeMillis())
+                    } else sub
+                } catch (_: Exception) {
+                    sub
+                }
+            }
+            withContext(Dispatchers.Main) {
+                subscriptions = updatedSubs
+                configs = currentConfigs
+                repo.saveSubscriptions(updatedSubs)
+                repo.saveConfigs(currentConfigs)
+                if (selectedId != null && currentConfigs.none { it.id == selectedId }) {
+                    selectedId = currentConfigs.firstOrNull()?.id
+                    repo.setSelectedId(selectedId)
+                }
+                Toast.makeText(context, "Updated $totalUpdated config(s)", Toast.LENGTH_SHORT).show()
+                isUpdatingSubs = false
+            }
+        }
     }
 
     fun testAllPings() {
@@ -195,13 +281,28 @@ fun V2RayClientScreen() {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("V2RayClient", fontWeight = FontWeight.Bold) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.drawable.nuvix_logo),
+                            contentDescription = "Nuvix VPN",
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Nuvix VPN", fontWeight = FontWeight.Bold)
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 actions = {
                     IconButton(onClick = { testAllPings() }, enabled = !isTestingPing) {
                         Icon(Icons.Default.NetworkCheck, contentDescription = "Test Ping")
+                    }
+                    IconButton(onClick = { showSubDialog = true }) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = "Subscriptions")
                     }
                     IconButton(onClick = { importFromClipboard() }) {
                         Icon(Icons.Default.ContentPaste, contentDescription = "Import from Clipboard")
@@ -234,14 +335,20 @@ fun V2RayClientScreen() {
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.Gray
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = { importFromClipboard() }) {
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = { showSubDialog = true }) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Add Subscription Link")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { importFromClipboard() }) {
                         Icon(Icons.Default.ContentPaste, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text("Import from Clipboard")
                     }
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { showAddDialog = true }) {
+                    TextButton(onClick = { showAddDialog = true }) {
                         Text("Paste Config Manually")
                     }
                 }
@@ -303,6 +410,92 @@ fun V2RayClientScreen() {
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showSubDialog) {
+        var subName by remember { mutableStateOf("") }
+        var subUrl by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSubDialog = false },
+            title = { Text("Subscription Links") },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = subName,
+                        onValueChange = { subName = it },
+                        label = { Text("Name (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = subUrl,
+                        onValueChange = { subUrl = it },
+                        label = { Text("https://... subscription URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (subscriptions.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Saved Subscriptions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            TextButton(
+                                onClick = { updateAllSubscriptions() },
+                                enabled = !isUpdatingSubs
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Update All")
+                            }
+                        }
+                        subscriptions.forEach { sub ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sub.name, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1)
+                                    Text(sub.url, fontSize = 11.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = {
+                                    val updatedSubs = subscriptions.filterNot { it.id == sub.id }
+                                    val updatedConfigs = configs.filterNot { it.subscriptionId == sub.id }
+                                    subscriptions = updatedSubs
+                                    configs = updatedConfigs
+                                    repo.saveSubscriptions(updatedSubs)
+                                    repo.saveConfigs(updatedConfigs)
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color.Gray)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isUpdatingSubs && subUrl.isNotBlank(),
+                    onClick = {
+                        addSubscription(subName, subUrl)
+                        subName = ""
+                        subUrl = ""
+                    }
+                ) {
+                    Text(if (isUpdatingSubs) "Fetching..." else "Add & Fetch")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSubDialog = false }) {
+                    Text("Close")
                 }
             }
         )
@@ -410,7 +603,7 @@ fun ConnectionBottomBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(
                     text = when (vpnState) {
                         VpnState.CONNECTED -> "Connected"
@@ -429,7 +622,7 @@ fun ConnectionBottomBar(
                     },
                     fontSize = 12.sp,
                     color = Color.Gray,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
