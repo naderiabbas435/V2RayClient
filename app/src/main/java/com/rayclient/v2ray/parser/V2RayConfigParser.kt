@@ -6,6 +6,35 @@ import com.rayclient.v2ray.model.V2RayConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
+import java.net.URLEncoder
+
+data class EditableConfigFields(
+    val protocol: String = "VLESS",
+    val remark: String = "",
+    val address: String = "",
+    val port: String = "443",
+    val uuidOrPassword: String = "",
+    val encryption: String = "none",
+    val alterId: String = "0",
+    val flow: String = "",
+    val network: String = "tcp",
+    val path: String = "/",
+    val hostHeader: String = "",
+    val security: String = "none",
+    val sni: String = "",
+    val fingerprint: String = "chrome",
+    val alpn: String = "",
+    val publicKey: String = "",
+    val shortId: String = "",
+    val spiderX: String = "/",
+    val ssMethod: String = "aes-256-gcm",
+    val ssPlugin: String = "",
+    val ssPluginOpts: String = "",
+    val socksUser: String = "",
+    val wgPublicKey: String = "",
+    val wgAddress: String = "10.0.0.2/32",
+    val wgMtu: String = "1420"
+)
 
 object V2RayConfigParser {
 
@@ -44,6 +73,219 @@ object V2RayConfigParser {
         }
     }
 
+    fun extractEditableFields(config: V2RayConfig): EditableConfigFields {
+        val raw = config.rawUri.trim()
+        return when (config.protocol.uppercase()) {
+            "VLESS" -> runCatching {
+                val uri = Uri.parse(raw)
+                EditableConfigFields(
+                    protocol = "VLESS",
+                    remark = config.remark,
+                    address = uri.host ?: config.address,
+                    port = (if (uri.port > 0) uri.port else config.port).toString(),
+                    uuidOrPassword = uri.userInfo ?: "",
+                    encryption = uri.getQueryParameter("encryption") ?: "none",
+                    flow = uri.getQueryParameter("flow") ?: "",
+                    network = uri.getQueryParameter("type") ?: "tcp",
+                    path = uri.getQueryParameter("path") ?: uri.getQueryParameter("serviceName") ?: "/",
+                    hostHeader = uri.getQueryParameter("host") ?: "",
+                    security = uri.getQueryParameter("security") ?: "none",
+                    sni = uri.getQueryParameter("sni") ?: "",
+                    fingerprint = uri.getQueryParameter("fp") ?: "chrome",
+                    alpn = uri.getQueryParameter("alpn") ?: "",
+                    publicKey = uri.getQueryParameter("pbk") ?: "",
+                    shortId = uri.getQueryParameter("sid") ?: "",
+                    spiderX = uri.getQueryParameter("spx") ?: "/"
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "VLESS", remark = config.remark, address = config.address, port = config.port.toString()))
+
+            "VMESS" -> runCatching {
+                val b64 = raw.removePrefix("vmess://").trim()
+                val obj = JSONObject(decodeBase64(b64))
+                EditableConfigFields(
+                    protocol = "VMESS",
+                    remark = config.remark,
+                    address = obj.optString("add", config.address),
+                    port = obj.optString("port", config.port.toString()),
+                    uuidOrPassword = obj.optString("id", ""),
+                    alterId = obj.optString("aid", "0"),
+                    encryption = obj.optString("scy", "auto").ifEmpty { "auto" },
+                    network = obj.optString("net", "tcp").ifEmpty { "tcp" },
+                    path = obj.optString("path", "/"),
+                    hostHeader = obj.optString("host", ""),
+                    security = obj.optString("tls", "none").ifEmpty { "none" },
+                    sni = obj.optString("sni", ""),
+                    fingerprint = obj.optString("fp", ""),
+                    alpn = obj.optString("alpn", "")
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "VMESS", remark = config.remark, address = config.address, port = config.port.toString()))
+
+            "TROJAN" -> runCatching {
+                val uri = Uri.parse(raw)
+                EditableConfigFields(
+                    protocol = "TROJAN",
+                    remark = config.remark,
+                    address = uri.host ?: config.address,
+                    port = (if (uri.port > 0) uri.port else config.port).toString(),
+                    uuidOrPassword = uri.userInfo ?: "",
+                    network = uri.getQueryParameter("type") ?: "tcp",
+                    path = uri.getQueryParameter("path") ?: uri.getQueryParameter("serviceName") ?: "/",
+                    hostHeader = uri.getQueryParameter("host") ?: "",
+                    security = uri.getQueryParameter("security") ?: "tls",
+                    sni = uri.getQueryParameter("sni") ?: "",
+                    fingerprint = uri.getQueryParameter("fp") ?: "chrome",
+                    alpn = uri.getQueryParameter("alpn") ?: "",
+                    publicKey = uri.getQueryParameter("pbk") ?: "",
+                    shortId = uri.getQueryParameter("sid") ?: "",
+                    spiderX = uri.getQueryParameter("spx") ?: "/"
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "TROJAN", remark = config.remark, address = config.address, port = config.port.toString()))
+
+            "SS" -> runCatching {
+                val withoutScheme = raw.removePrefix("ss://")
+                val mainPart = withoutScheme.substringBefore('#')
+                val authorityPart = mainPart.substringBefore('?')
+                val queryPart = mainPart.substringAfter('?', "")
+                val (method, pass) = if (authorityPart.contains("@")) {
+                    val userInfoRaw = authorityPart.substringBeforeLast('@')
+                    val decoded = if (userInfoRaw.contains(":")) userInfoRaw else decodeBase64(userInfoRaw)
+                    decoded.substringBefore(':') to decoded.substringAfter(':')
+                } else {
+                    val decoded = decodeBase64(authorityPart)
+                    val userPart = decoded.substringBeforeLast('@')
+                    userPart.substringBefore(':') to userPart.substringAfter(':')
+                }
+                val pluginRaw = if (queryPart.contains("plugin=")) {
+                    URLDecoder.decode(Uri.parse("http://x?$queryPart").getQueryParameter("plugin") ?: "", "UTF-8")
+                } else ""
+                val pluginName = pluginRaw.substringBefore(';', pluginRaw)
+                val pluginOpts = if (pluginRaw.contains(';')) pluginRaw.substringAfter(';') else ""
+                EditableConfigFields(
+                    protocol = "SS",
+                    remark = config.remark,
+                    address = config.address,
+                    port = config.port.toString(),
+                    uuidOrPassword = pass,
+                    ssMethod = method,
+                    ssPlugin = pluginName,
+                    ssPluginOpts = pluginOpts
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "SS", remark = config.remark, address = config.address, port = config.port.toString()))
+
+            "SOCKS5" -> runCatching {
+                val uri = Uri.parse(raw.replaceFirst("socks5://", "socks://", ignoreCase = true))
+                val userInfo = uri.userInfo ?: ""
+                EditableConfigFields(
+                    protocol = "SOCKS5",
+                    remark = config.remark,
+                    address = uri.host ?: config.address,
+                    port = (if (uri.port > 0) uri.port else config.port).toString(),
+                    socksUser = userInfo.substringBefore(':', ""),
+                    uuidOrPassword = if (userInfo.contains(':')) userInfo.substringAfter(':') else ""
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "SOCKS5", remark = config.remark, address = config.address, port = config.port.toString()))
+
+            else -> EditableConfigFields(
+                protocol = config.protocol,
+                remark = config.remark,
+                address = config.address,
+                port = config.port.toString()
+            )
+        }
+    }
+
+    fun buildUriFromFields(f: EditableConfigFields): String {
+        val portNum = f.port.toIntOrNull()?.coerceIn(1, 65535) ?: 443
+        val encRemark = URLEncoder.encode(f.remark.ifBlank { "${f.address}:$portNum" }, "UTF-8").replace("+", "%20")
+
+        return when (f.protocol.uppercase()) {
+            "VLESS" -> {
+                val params = mutableListOf<String>()
+                params.add("encryption=${encParam(f.encryption.ifBlank { "none" })}")
+                params.add("security=${encParam(f.security.ifBlank { "none" })}")
+                params.add("type=${encParam(f.network.ifBlank { "tcp" })}")
+                if (f.flow.isNotBlank()) params.add("flow=${encParam(f.flow)}")
+                if (f.sni.isNotBlank()) params.add("sni=${encParam(f.sni)}")
+                if (f.fingerprint.isNotBlank()) params.add("fp=${encParam(f.fingerprint)}")
+                if (f.alpn.isNotBlank()) params.add("alpn=${encParam(f.alpn)}")
+                if (f.network == "grpc") {
+                    if (f.path.isNotBlank()) params.add("serviceName=${encParam(f.path)}")
+                } else {
+                    if (f.path.isNotBlank()) params.add("path=${encParam(f.path)}")
+                }
+                if (f.hostHeader.isNotBlank()) params.add("host=${encParam(f.hostHeader)}")
+                if (f.security == "reality") {
+                    if (f.publicKey.isNotBlank()) params.add("pbk=${encParam(f.publicKey)}")
+                    if (f.shortId.isNotBlank()) params.add("sid=${encParam(f.shortId)}")
+                    if (f.spiderX.isNotBlank()) params.add("spx=${encParam(f.spiderX)}")
+                }
+                "vless://${f.uuidOrPassword.trim()}@${f.address.trim()}:$portNum?${params.joinToString("&")}#$encRemark"
+            }
+
+            "VMESS" -> {
+                val obj = JSONObject().apply {
+                    put("v", "2")
+                    put("ps", f.remark.ifBlank { "${f.address}:$portNum" })
+                    put("add", f.address.trim())
+                    put("port", portNum.toString())
+                    put("id", f.uuidOrPassword.trim())
+                    put("aid", f.alterId.ifBlank { "0" })
+                    put("scy", f.encryption.ifBlank { "auto" })
+                    put("net", f.network.ifBlank { "tcp" })
+                    put("type", "none")
+                    put("host", f.hostHeader.trim())
+                    put("path", f.path.ifBlank { "/" })
+                    put("tls", f.security.ifBlank { "none" })
+                    if (f.sni.isNotBlank()) put("sni", f.sni.trim())
+                    if (f.fingerprint.isNotBlank()) put("fp", f.fingerprint.trim())
+                    if (f.alpn.isNotBlank()) put("alpn", f.alpn.trim())
+                }
+                val b64 = Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                "vmess://$b64"
+            }
+
+            "TROJAN" -> {
+                val params = mutableListOf<String>()
+                params.add("security=${encParam(f.security.ifBlank { "tls" })}")
+                params.add("type=${encParam(f.network.ifBlank { "tcp" })}")
+                if (f.sni.isNotBlank()) params.add("sni=${encParam(f.sni)}")
+                if (f.fingerprint.isNotBlank()) params.add("fp=${encParam(f.fingerprint)}")
+                if (f.alpn.isNotBlank()) params.add("alpn=${encParam(f.alpn)}")
+                if (f.network == "grpc") {
+                    if (f.path.isNotBlank()) params.add("serviceName=${encParam(f.path)}")
+                } else {
+                    if (f.path.isNotBlank()) params.add("path=${encParam(f.path)}")
+                }
+                if (f.hostHeader.isNotBlank()) params.add("host=${encParam(f.hostHeader)}")
+                if (f.security == "reality") {
+                    if (f.publicKey.isNotBlank()) params.add("pbk=${encParam(f.publicKey)}")
+                    if (f.shortId.isNotBlank()) params.add("sid=${encParam(f.shortId)}")
+                    if (f.spiderX.isNotBlank()) params.add("spx=${encParam(f.spiderX)}")
+                }
+                "trojan://${encParam(f.uuidOrPassword.trim())}@${f.address.trim()}:$portNum?${params.joinToString("&")}#$encRemark"
+            }
+
+            "SS" -> {
+                val creds = "${f.ssMethod.ifBlank { "aes-256-gcm" }}:${f.uuidOrPassword}"
+                val b64 = Base64.encodeToString(creds.toByteArray(Charsets.UTF_8), Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
+                val pluginQuery = if (f.ssPlugin.isNotBlank()) {
+                    val full = if (f.ssPluginOpts.isNotBlank()) "${f.ssPlugin};${f.ssPluginOpts}" else f.ssPlugin
+                    "?plugin=${encParam(full)}"
+                } else ""
+                "ss://$b64@${f.address.trim()}:$portNum$pluginQuery#$encRemark"
+            }
+
+            "SOCKS5" -> {
+                val auth = if (f.socksUser.isNotBlank()) "${encParam(f.socksUser)}:${encParam(f.uuidOrPassword)}@" else ""
+                "socks5://$auth${f.address.trim()}:$portNum#$encRemark"
+            }
+
+            else -> ""
+        }
+    }
+
+    private fun encParam(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
     private fun parseRawJson(jsonStr: String): V2RayConfig? {
         return try {
             val obj = JSONObject(jsonStr)
@@ -58,7 +300,7 @@ object V2RayConfigParser {
                 protocol = protocol,
                 address = "custom",
                 port = 443,
-                transport = "json",
+                transport = "JSON",
                 security = "",
                 rawUri = jsonStr,
                 xrayJson = obj.toString(2)
@@ -161,6 +403,10 @@ object V2RayConfigParser {
                     if (wsHost.isNotEmpty()) {
                         put("headers", JSONObject().put("Host", wsHost))
                     }
+                })
+                "xhttp", "splithttp" -> put("xhttpSettings", JSONObject().apply {
+                    put("path", wsPath.ifEmpty { "/" })
+                    if (wsHost.isNotEmpty()) put("host", wsHost)
                 })
                 "grpc" -> put("grpcSettings", JSONObject().apply {
                     put("serviceName", wsPath)
@@ -430,6 +676,11 @@ object V2RayConfigParser {
                     put("path", uri.getQueryParameter("path") ?: "/")
                     val huHost = uri.getQueryParameter("host") ?: ""
                     if (huHost.isNotEmpty()) put("host", huHost)
+                })
+                "xhttp", "splithttp" -> put("xhttpSettings", JSONObject().apply {
+                    put("path", uri.getQueryParameter("path") ?: "/")
+                    val xHost = uri.getQueryParameter("host") ?: ""
+                    if (xHost.isNotEmpty()) put("host", xHost)
                 })
                 "grpc" -> put("grpcSettings", JSONObject().apply {
                     put("serviceName", uri.getQueryParameter("serviceName") ?: "")
