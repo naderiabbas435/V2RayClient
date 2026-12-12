@@ -27,12 +27,21 @@ import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
 import java.io.File
+import kotlin.math.abs
 
 enum class VpnState {
     DISCONNECTED,
     CONNECTING,
     CONNECTED,
     ERROR
+}
+
+enum class ConnectionQuality {
+    IDLE,
+    EXCELLENT,
+    GOOD,
+    UNSTABLE,
+    POOR
 }
 
 data class TrafficStats(
@@ -48,6 +57,8 @@ class V2RayVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var coreController: CoreController? = null
     private var statsJob: Job? = null
+    private var qualityJob: Job? = null
+    private var activeXrayJson: String = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -58,6 +69,7 @@ class V2RayVpnService : VpnService() {
             ACTION_CONNECT -> {
                 val xrayJson = intent.getStringExtra(EXTRA_XRAY_JSON) ?: return START_NOT_STICKY
                 val remark = intent.getStringExtra(EXTRA_REMARK) ?: "Nuvix Server"
+                activeXrayJson = xrayJson
                 _activeServerName.value = remark
                 startForegroundNotification("Connecting to $remark...")
                 NuvixWidgetProvider.updateAllWidgets(this)
@@ -74,6 +86,8 @@ class V2RayVpnService : VpnService() {
             _vpnState.value = VpnState.CONNECTING
             _statusMessage.value = "Starting Xray core..."
             _connectedSinceMs.value = 0L
+            _connectionQuality.value = ConnectionQuality.IDLE
+            _liveLatencyMs.value = null
             NuvixWidgetProvider.updateAllWidgets(this)
 
             Libv2ray.initCoreEnv(filesDir.absolutePath, "")
@@ -134,16 +148,20 @@ class V2RayVpnService : VpnService() {
                 throw IllegalStateException("Failed to start tun2socks service")
             }
 
-            _connectedSinceMs.value = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            _connectedSinceMs.value = now
+            _lastConnectedAtMs.value = now
             _vpnState.value = VpnState.CONNECTED
             _statusMessage.value = "Connected to $remark"
             startForegroundNotification("Connected: $remark")
             NuvixWidgetProvider.updateAllWidgets(this)
             startStatsLoop()
+            startQualityMonitorLoop()
         } catch (e: Exception) {
             _vpnState.value = VpnState.ERROR
             _statusMessage.value = e.message ?: "Connection failed"
             _connectedSinceMs.value = 0L
+            _connectionQuality.value = ConnectionQuality.POOR
             NuvixWidgetProvider.updateAllWidgets(this)
             stopVpn()
         }
@@ -178,9 +196,49 @@ class V2RayVpnService : VpnService() {
         }
     }
 
+    private fun startQualityMonitorLoop() {
+        qualityJob?.cancel()
+        qualityJob = serviceScope.launch {
+            val recentSamples = mutableListOf<Long>()
+            var failCount = 0
+            while (isActive && _vpnState.value == VpnState.CONNECTED) {
+                val delayMs = try {
+                    coreController?.measureDelay("https://www.gstatic.com/generate_204") ?: -1L
+                } catch (_: Exception) {
+                    -1L
+                }
+
+                if (delayMs > 0) {
+                    failCount = 0
+                    _liveLatencyMs.value = delayMs
+                    recentSamples.add(delayMs)
+                    if (recentSamples.size > 5) recentSamples.removeAt(0)
+
+                    val avg = recentSamples.average()
+                    val jitter = if (recentSamples.size >= 2) {
+                        recentSamples.zipWithNext { a, b -> abs(a - b) }.average()
+                    } else 0.0
+
+                    _connectionQuality.value = when {
+                        avg < 220 && jitter < 60 -> ConnectionQuality.EXCELLENT
+                        avg < 450 && jitter < 130 -> ConnectionQuality.GOOD
+                        avg < 900 -> ConnectionQuality.UNSTABLE
+                        else -> ConnectionQuality.POOR
+                    }
+                } else {
+                    failCount++
+                    _connectionQuality.value = if (failCount >= 2) ConnectionQuality.POOR else ConnectionQuality.UNSTABLE
+                }
+                delay(15000)
+            }
+        }
+    }
+
     private fun stopVpn() {
         statsJob?.cancel()
         statsJob = null
+        qualityJob?.cancel()
+        qualityJob = null
 
         try {
             if (TProxyService.TProxyIsRunning()) {
@@ -203,6 +261,8 @@ class V2RayVpnService : VpnService() {
 
         _trafficStats.value = TrafficStats()
         _connectedSinceMs.value = 0L
+        _liveLatencyMs.value = null
+        _connectionQuality.value = ConnectionQuality.IDLE
         if (_vpnState.value != VpnState.ERROR) {
             _vpnState.value = VpnState.DISCONNECTED
             _statusMessage.value = "Disconnected"
@@ -294,6 +354,15 @@ class V2RayVpnService : VpnService() {
 
         private val _connectedSinceMs = MutableStateFlow(0L)
         val connectedSinceMs: StateFlow<Long> = _connectedSinceMs.asStateFlow()
+
+        private val _lastConnectedAtMs = MutableStateFlow(0L)
+        val lastConnectedAtMs: StateFlow<Long> = _lastConnectedAtMs.asStateFlow()
+
+        private val _liveLatencyMs = MutableStateFlow<Long?>(null)
+        val liveLatencyMs: StateFlow<Long?> = _liveLatencyMs.asStateFlow()
+
+        private val _connectionQuality = MutableStateFlow(ConnectionQuality.IDLE)
+        val connectionQuality: StateFlow<ConnectionQuality> = _connectionQuality.asStateFlow()
 
         private val _activeServerName = MutableStateFlow("No Server Selected")
         val activeServerName: StateFlow<String> = _activeServerName.asStateFlow()

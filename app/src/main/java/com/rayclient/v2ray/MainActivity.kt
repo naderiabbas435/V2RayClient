@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
@@ -81,6 +83,7 @@ import com.rayclient.v2ray.net.LeakStatus
 import com.rayclient.v2ray.net.LeakTestReport
 import com.rayclient.v2ray.net.PrivacyLeakTester
 import com.rayclient.v2ray.parser.V2RayConfigParser
+import com.rayclient.v2ray.vpn.ConnectionQuality
 import com.rayclient.v2ray.vpn.TrafficStats
 import com.rayclient.v2ray.vpn.V2RayVpnService
 import com.rayclient.v2ray.vpn.VpnState
@@ -89,6 +92,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import libv2ray.Libv2ray
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class NavTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
@@ -189,6 +195,8 @@ fun NuvixApp(
     val scope = rememberCoroutineScope()
 
     var currentTab by remember { mutableStateOf(NavTab.HOME) }
+    var showLeakDetailsScreen by remember { mutableStateOf(false) }
+
     var configs by remember { mutableStateOf(repo.loadConfigs()) }
     var subscriptions by remember { mutableStateOf(repo.loadSubscriptions()) }
     var selectedId by remember { mutableStateOf(repo.getSelectedId() ?: configs.firstOrNull()?.id) }
@@ -205,6 +213,9 @@ fun NuvixApp(
     val statusMsg by V2RayVpnService.statusMessage.collectAsState()
     val trafficStats by V2RayVpnService.trafficStats.collectAsState()
     val connectedSinceMs by V2RayVpnService.connectedSinceMs.collectAsState()
+    val lastConnectedAtMs by V2RayVpnService.lastConnectedAtMs.collectAsState()
+    val liveLatencyMs by V2RayVpnService.liveLatencyMs.collectAsState()
+    val connectionQuality by V2RayVpnService.connectionQuality.collectAsState()
 
     LaunchedEffect(vpnState, selectedId) {
         if (vpnState == VpnState.CONNECTED) {
@@ -418,6 +429,16 @@ fun NuvixApp(
         }
     }
 
+    if (showLeakDetailsScreen) {
+        PrivacyDetailsScreen(
+            report = leakReport,
+            isRunning = isRunningLeakTest,
+            onRunTest = { runLeakTest() },
+            onBack = { showLeakDetailsScreen = false }
+        )
+        return
+    }
+
     val activeConfig = configs.find { it.id == selectedId }
 
     Scaffold(
@@ -492,11 +513,15 @@ fun NuvixApp(
                     isRunningLeakTest = isRunningLeakTest,
                     stats = trafficStats,
                     elapsedSeconds = elapsedSeconds,
+                    lastConnectedAtMs = lastConnectedAtMs,
+                    liveLatencyMs = liveLatencyMs,
+                    connectionQuality = connectionQuality,
                     isTestingPing = isTestingPing,
                     onToggleConnect = { toggleConnection() },
                     onSelectServerClick = { currentTab = NavTab.SERVERS },
                     onPingClick = { testAllPings() },
-                    onRunLeakTest = { runLeakTest() }
+                    onRunLeakTest = { runLeakTest() },
+                    onViewLeakDetails = { showLeakDetailsScreen = true }
                 )
                 NavTab.SERVERS -> ServersScreen(
                     configs = configs,
@@ -674,11 +699,15 @@ fun DashboardScreen(
     isRunningLeakTest: Boolean,
     stats: TrafficStats,
     elapsedSeconds: Long,
+    lastConnectedAtMs: Long,
+    liveLatencyMs: Long?,
+    connectionQuality: ConnectionQuality,
     isTestingPing: Boolean,
     onToggleConnect: () -> Unit,
     onSelectServerClick: () -> Unit,
     onPingClick: () -> Unit,
-    onRunLeakTest: () -> Unit
+    onRunLeakTest: () -> Unit,
+    onViewLeakDetails: () -> Unit
 ) {
     val isConnected = vpnState == VpnState.CONNECTED
     val isConnecting = vpnState == VpnState.CONNECTING
@@ -716,7 +745,7 @@ fun DashboardScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // One UI style Hero Header Card
+        // Hero Connect Card
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -726,37 +755,69 @@ fun DashboardScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 26.dp, horizontal = 20.dp),
+                    .padding(vertical = 24.dp, horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = stateColor.copy(alpha = 0.14f)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = when (vpnState) {
-                            VpnState.CONNECTED -> "Protected • Connected"
-                            VpnState.CONNECTING -> "Establishing Tunnel..."
-                            VpnState.ERROR -> "Connection Error"
-                            VpnState.DISCONNECTED -> "Not Connected"
-                        },
-                        color = stateColor,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = stateColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = when (vpnState) {
+                                VpnState.CONNECTED -> "Connected"
+                                VpnState.CONNECTING -> "Connecting..."
+                                VpnState.ERROR -> "Error"
+                                VpnState.DISCONNECTED -> "Disconnected"
+                            },
+                            color = stateColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    if (isConnected) {
+                        val (qLabel, qColor) = when (connectionQuality) {
+                            ConnectionQuality.EXCELLENT -> "Excellent" to Color(0xFF10B981)
+                            ConnectionQuality.GOOD -> "Good" to Color(0xFFF59E0B)
+                            ConnectionQuality.UNSTABLE -> "Unstable" to Color(0xFFF97316)
+                            ConnectionQuality.POOR -> "Poor" to Color(0xFFEF4444)
+                            ConnectionQuality.IDLE -> "Checking" to Color(0xFF94A3B8)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = qColor.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(qColor)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(qLabel, color = qColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(20.dp))
 
-                // Animated Hero Connect / Disconnect Button
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(176.dp)
+                    modifier = Modifier.size(172.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(164.dp)
+                            .size(160.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
                             .background(stateColor.copy(alpha = if (isConnected || isConnecting) 0.18f else 0.08f))
@@ -767,7 +828,7 @@ fun DashboardScreen(
                         shadowElevation = 10.dp,
                         color = Color.Transparent,
                         modifier = Modifier
-                            .size(134.dp)
+                            .size(132.dp)
                             .scale(buttonScale)
                     ) {
                         Box(
@@ -785,14 +846,14 @@ fun DashboardScreen(
                                     CircularProgressIndicator(
                                         color = Color.White,
                                         strokeWidth = 3.dp,
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size(36.dp)
                                     )
                                 } else {
                                     Icon(
                                         Icons.Rounded.PowerSettingsNew,
                                         contentDescription = "Toggle VPN",
                                         tint = Color.White,
-                                        modifier = Modifier.size(44.dp)
+                                        modifier = Modifier.size(42.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))
@@ -811,7 +872,7 @@ fun DashboardScreen(
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
 
                 Text(
                     text = if (vpnState == VpnState.ERROR) statusMsg else formatDuration(elapsedSeconds),
@@ -821,12 +882,21 @@ fun DashboardScreen(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                if (lastConnectedAtMs > 0L && !isConnected) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Last connection: ${formatTimeShort(lastConnectedAtMs)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                    )
+                }
             }
         }
 
         Spacer(Modifier.height(14.dp))
 
-        // Active Server Card
+        // Active Server Card with Exit Country, Protocol, and Latency
         Surface(
             onClick = onSelectServerClick,
             shape = RoundedCornerShape(24.dp),
@@ -846,43 +916,65 @@ fun DashboardScreen(
                     modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.Dns,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        if (isConnected && exitLocation != null && exitLocation.flagEmoji.isNotBlank()) {
+                            Text(exitLocation.flagEmoji, fontSize = 22.sp)
+                        } else {
+                            Icon(
+                                Icons.Rounded.Dns,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activeConfig?.remark ?: "No Server Selected",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = activeConfig?.remark ?: "No Server Selected",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (activeConfig != null) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = activeConfig.protocol,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = when {
-                            isConnected && exitLocation != null -> "${exitLocation.flagEmoji} ${exitLocation.countryName} • ${exitLocation.ip}"
-                            isConnected -> "Detecting exit location..."
-                            activeConfig != null -> "${activeConfig.protocol} • ${activeConfig.address}:${activeConfig.port}"
+                            isConnected && exitLocation != null -> "${exitLocation.countryName} • ${exitLocation.ip}"
+                            isConnected -> "Detecting exit country..."
+                            activeConfig != null -> "${activeConfig.address}:${activeConfig.port}"
                             else -> "Tap to choose or add a server"
                         },
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (activeConfig != null) {
                     TextButton(onClick = onPingClick, enabled = !isTestingPing) {
-                        val lat = activeConfig.latencyMs
+                        val displayLatency = if (isConnected && liveLatencyMs != null) liveLatencyMs else activeConfig.latencyMs
                         val pingLabel = when {
                             isTestingPing -> "..."
-                            lat == null -> "Ping"
-                            lat < 0 -> "Timeout"
-                            else -> "$lat ms"
+                            displayLatency == null -> "Ping"
+                            displayLatency < 0 -> "Timeout"
+                            else -> "$displayLatency ms"
                         }
                         Text(pingLabel, fontWeight = FontWeight.Bold)
                     }
@@ -892,7 +984,7 @@ fun DashboardScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Live Speed & Usage Grid (2x2 One UI Cards)
+        // Live Speed & Usage Grid
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -927,9 +1019,13 @@ fun DashboardScreen(
                 modifier = Modifier.weight(1f)
             )
             MetricCard(
-                title = "Duration",
-                value = formatDuration(elapsedSeconds),
-                icon = Icons.Rounded.Timer,
+                title = "Server Latency",
+                value = when {
+                    isConnected && liveLatencyMs != null -> "$liveLatencyMs ms"
+                    activeConfig?.latencyMs != null && activeConfig.latencyMs >= 0 -> "${activeConfig.latencyMs} ms"
+                    else -> "-"
+                },
+                icon = Icons.Rounded.Speed,
                 accent = Color(0xFFA78BFA),
                 modifier = Modifier.weight(1f)
             )
@@ -937,19 +1033,21 @@ fun DashboardScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        IpLeakProtectionCard(
+        PrivacyLeakCard(
             report = leakReport,
             isRunning = isRunningLeakTest,
-            onRunTest = onRunLeakTest
+            onRunTest = onRunLeakTest,
+            onViewDetails = onViewLeakDetails
         )
     }
 }
 
 @Composable
-fun IpLeakProtectionCard(
+fun PrivacyLeakCard(
     report: LeakTestReport,
     isRunning: Boolean,
-    onRunTest: () -> Unit
+    onRunTest: () -> Unit,
+    onViewDetails: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -963,79 +1061,86 @@ fun IpLeakProtectionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("IP Leak Protection", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                if (report.privacyScore != null) {
-                    val scoreColor = when {
-                        report.privacyScore >= 80 -> Color(0xFF10B981)
-                        report.privacyScore >= 50 -> Color(0xFFF59E0B)
-                        else -> Color(0xFFEF4444)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = scoreColor.copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            text = "Privacy Status: ${report.privacyScore}/100",
-                            color = scoreColor,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Privacy & Leak Test", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
             }
 
             Spacer(Modifier.height(12.dp))
 
-            LeakStatusRow("IPv4", report.ipv4Status, report.ipv4Detail)
-            LeakStatusRow("IPv6", report.ipv6Status, report.ipv6Detail)
-            LeakStatusRow("DNS", report.dnsStatus, report.dnsDetail)
-            LeakStatusRow("WebRTC", report.webrtcStatus, report.webrtcDetail)
+            LeakCompactRow("IPv4", report.ipv4Status, positiveLabel = "Protected")
+            LeakCompactRow("IPv6", report.ipv6Status, positiveLabel = "No Leak Detected")
+            LeakCompactRow("DNS", report.dnsStatus, positiveLabel = "No DNS Leak")
+            LeakCompactRow("WebRTC", report.webrtcStatus, positiveLabel = "Protected")
 
             Spacer(Modifier.height(8.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             Spacer(Modifier.height(8.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Public IP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                Text(report.publicIp, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
+            StatRow("Public IP", report.publicIp)
             Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Proxy Detection", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                Text(
-                    report.proxyDetection,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            StatRow("DNS Provider", report.dnsProvider)
+
+            if (report.privacyScore != null && report.testCoveragePercent != null) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                Spacer(Modifier.height(10.dp))
+                val scoreColor = when {
+                    report.privacyScore >= 80 -> Color(0xFF10B981)
+                    report.privacyScore >= 50 -> Color(0xFFF59E0B)
+                    else -> Color(0xFFEF4444)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Privacy Score: ${report.privacyScore}/100",
+                        color = scoreColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "Test Coverage: ${report.testCoveragePercent}%",
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                }
             }
 
             Spacer(Modifier.height(14.dp))
 
-            Button(
-                onClick = onRunTest,
-                enabled = !isRunning,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (isRunning) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Testing Tunnel...")
-                } else {
-                    Text("Run Leak Test", fontWeight = FontWeight.Bold)
+                Button(
+                    onClick = onRunTest,
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    if (isRunning) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Testing...")
+                    } else {
+                        Text("Run Full Privacy Test", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onViewDetails,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("View Details", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1043,10 +1148,11 @@ fun IpLeakProtectionCard(
 }
 
 @Composable
-fun LeakStatusRow(label: String, status: LeakStatus, detail: String) {
-    val (badge, color) = when (status) {
-        LeakStatus.PROTECTED -> "Protected" to Color(0xFF10B981)
-        LeakStatus.LEAKED -> "Leaked" to Color(0xFFEF4444)
+fun LeakCompactRow(label: String, status: LeakStatus, positiveLabel: String) {
+    val (text, color) = when (status) {
+        LeakStatus.PROTECTED -> positiveLabel to Color(0xFF10B981)
+        LeakStatus.LEAKED -> "Leak Detected" to Color(0xFFEF4444)
+        LeakStatus.NOT_AVAILABLE -> "Not Available" to Color(0xFF94A3B8)
         LeakStatus.UNCERTAIN -> "Uncertain" to Color(0xFFF59E0B)
         LeakStatus.NOT_TESTED -> "Not Tested" to Color(0xFF94A3B8)
     }
@@ -1054,31 +1160,141 @@ fun LeakStatusRow(label: String, status: LeakStatus, detail: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
+        Text(label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(color)
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(text, color = color, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PrivacyDetailsScreen(
+    report: LeakTestReport,
+    isRunning: Boolean,
+    onRunTest: () -> Unit,
+    onBack: () -> Unit
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Privacy & Leak Details", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
             modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(color)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.width(64.dp))
-        Text(
-            text = badge,
-            color = color,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
-            modifier = Modifier.width(78.dp)
-        )
-        Text(
-            text = detail,
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Summary", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    StatRow(
+                        "Last Tested",
+                        if (report.testedAtMs != null) formatTimeShort(report.testedAtMs) else "Not tested yet"
+                    )
+                    StatRow(
+                        "Privacy Score",
+                        if (report.privacyScore != null) "${report.privacyScore}/100" else "-"
+                    )
+                    StatRow(
+                        "Test Coverage",
+                        if (report.testCoveragePercent != null) "${report.testCoveragePercent}%" else "-"
+                    )
+                    StatRow("Public Exit IP", report.publicIp)
+                    StatRow("Direct ISP IP", report.directIspIp)
+                    StatRow("IP Consistency", report.ipConsistency)
+                }
+            }
+
+            DetailTestCard(
+                title = "IPv4 Leak Check",
+                weight = PrivacyLeakTester.WEIGHT_IPV4,
+                status = report.ipv4Status,
+                detail = report.ipv4Detail
+            )
+            DetailTestCard(
+                title = "IPv6 Leak Check",
+                weight = PrivacyLeakTester.WEIGHT_IPV6,
+                status = report.ipv6Status,
+                detail = report.ipv6Detail
+            )
+            DetailTestCard(
+                title = "DNS Leak & Resolver Check",
+                weight = PrivacyLeakTester.WEIGHT_DNS,
+                status = report.dnsStatus,
+                detail = "${report.dnsDetail} | Provider: ${report.dnsProvider} | ISP DNS: ${report.ispDnsIp}"
+            )
+            DetailTestCard(
+                title = "WebRTC Leak Check",
+                weight = PrivacyLeakTester.WEIGHT_WEBRTC,
+                status = report.webrtcStatus,
+                detail = report.webrtcDetail
+            )
+
+            Button(
+                onClick = onRunTest,
+                enabled = !isRunning,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (isRunning) "Running Full Test..." else "Re-run Full Privacy Test", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun DetailTestCard(title: String, weight: Int, status: LeakStatus, detail: String) {
+    val (label, color) = when (status) {
+        LeakStatus.PROTECTED -> "Protected" to Color(0xFF10B981)
+        LeakStatus.LEAKED -> "Leak Detected" to Color(0xFFEF4444)
+        LeakStatus.NOT_AVAILABLE -> "Not Available" to Color(0xFF94A3B8)
+        LeakStatus.UNCERTAIN -> "Uncertain" to Color(0xFFF59E0B)
+        LeakStatus.NOT_TESTED -> "Not Tested" to Color(0xFF94A3B8)
+    }
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("$title ($weight pts)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(label, color = color, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        }
     }
 }
 
@@ -1356,7 +1572,6 @@ fun SettingsScreen(
     ) {
         Text("Appearance & Settings", fontWeight = FontWeight.Bold, fontSize = 20.sp)
 
-        // Theme Mode Card
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -1382,7 +1597,6 @@ fun SettingsScreen(
             }
         }
 
-        // Material You Dynamic Color & Accent Color Card
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -1442,7 +1656,6 @@ fun SettingsScreen(
             }
         }
 
-        // Subscriptions shortcut
         Surface(
             onClick = onOpenSubs,
             shape = RoundedCornerShape(24.dp),
@@ -1463,7 +1676,6 @@ fun SettingsScreen(
             }
         }
 
-        // About Card
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -1471,9 +1683,9 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Text("Nuvix VPN v1.2.0", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Nuvix VPN v1.3.0", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
-                    "Material You • One UI Inspired • Home Widget Ready",
+                    "Material You • One UI Inspired • Weighted Privacy Diagnostics",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
@@ -1487,6 +1699,11 @@ fun formatDuration(seconds: Long): String {
     val mins = (seconds % 3600) / 60
     val secs = seconds % 60
     return String.format("%02d:%02d:%02d", hrs, mins, secs)
+}
+
+fun formatTimeShort(timestampMs: Long): String {
+    val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    return fmt.format(Date(timestampMs))
 }
 
 fun formatBytes(bytes: Long): String {

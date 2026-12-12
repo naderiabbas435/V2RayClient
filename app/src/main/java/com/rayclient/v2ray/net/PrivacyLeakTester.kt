@@ -12,6 +12,7 @@ import java.net.URL
 enum class LeakStatus {
     NOT_TESTED,
     PROTECTED,
+    NOT_AVAILABLE,
     UNCERTAIN,
     LEAKED
 }
@@ -20,12 +21,11 @@ data class ExitLocation(
     val ip: String,
     val countryName: String,
     val countryCode: String,
-    val flagEmoji: String,
-    val isp: String,
-    val isProxyOrHosting: Boolean?
+    val flagEmoji: String
 )
 
 data class LeakTestReport(
+    val testedAtMs: Long? = null,
     val ipv4Status: LeakStatus = LeakStatus.NOT_TESTED,
     val ipv4Detail: String = "Not tested",
     val ipv6Status: LeakStatus = LeakStatus.NOT_TESTED,
@@ -33,13 +33,24 @@ data class LeakTestReport(
     val dnsStatus: LeakStatus = LeakStatus.NOT_TESTED,
     val dnsDetail: String = "Not tested",
     val webrtcStatus: LeakStatus = LeakStatus.NOT_TESTED,
-    val webrtcDetail: String = "Not Tested (WebRTC requires browser ICE check)",
+    val webrtcDetail: String = "Android native app cannot probe browser WebRTC ICE candidates",
     val publicIp: String = "-",
-    val proxyDetection: String = "Not tested",
-    val privacyScore: Int? = null
+    val directIspIp: String = "-",
+    val dnsProvider: String = "-",
+    val tunnelDnsIp: String = "-",
+    val ispDnsIp: String = "-",
+    val ipConsistency: String = "Not tested",
+    val isIpConsistent: Boolean? = null,
+    val privacyScore: Int? = null,
+    val testCoveragePercent: Int? = null
 )
 
 object PrivacyLeakTester {
+
+    const val WEIGHT_IPV4 = 25
+    const val WEIGHT_IPV6 = 20
+    const val WEIGHT_DNS = 35
+    const val WEIGHT_WEBRTC = 20
 
     private fun tunnelProxy(): Proxy =
         Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", V2RayConfigParser.HTTP_PORT))
@@ -57,7 +68,7 @@ object PrivacyLeakTester {
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "NuvixVPN/1.2")
+            setRequestProperty("User-Agent", "NuvixVPN/1.3")
         }
 
         val code = conn.responseCode
@@ -78,22 +89,11 @@ object PrivacyLeakTester {
             val ip = obj.optString("ip", "")
             val country = obj.optString("country", "Unknown")
             val code = obj.optString("country_code", "")
-            val connObj = obj.optJSONObject("connection")
-            val isp = connObj?.optString("isp", connObj.optString("org", "")) ?: ""
-            val secObj = obj.optJSONObject("security")
-            val isProxy = if (secObj != null) {
-                secObj.optBoolean("proxy", false) ||
-                    secObj.optBoolean("vpn", false) ||
-                    secObj.optBoolean("hosting", false)
-            } else null
-
             ExitLocation(
                 ip = ip,
                 countryName = country,
                 countryCode = code,
-                flagEmoji = countryCodeToFlag(code),
-                isp = isp,
-                isProxyOrHosting = isProxy
+                flagEmoji = countryCodeToFlag(code)
             )
         } catch (_: Exception) {
             null
@@ -101,29 +101,36 @@ object PrivacyLeakTester {
     }
 
     fun runFullLeakTest(isVpnConnected: Boolean): LeakTestReport {
+        val now = System.currentTimeMillis()
         if (!isVpnConnected) {
             val directIp = try {
-                val obj = JSONObject(fetchUrl("https://api4.ipify.org?format=json", useTunnel = false, timeoutMs = 6000))
-                obj.optString("ip", "-")
+                JSONObject(fetchUrl("https://api4.ipify.org?format=json", useTunnel = false, timeoutMs = 6000))
+                    .optString("ip", "-")
             } catch (_: Exception) {
                 "-"
             }
+            val (ispDnsIp, ispDnsProvider) = fetchDnsResolver(useTunnel = false)
             return LeakTestReport(
-                ipv4Status = LeakStatus.LEAKED,
-                ipv4Detail = "VPN disconnected ($directIp)",
-                ipv6Status = LeakStatus.UNCERTAIN,
+                testedAtMs = now,
+                ipv4Status = if (directIp != "-") LeakStatus.LEAKED else LeakStatus.UNCERTAIN,
+                ipv4Detail = if (directIp != "-") "Exposed ($directIp)" else "Offline or unreachable",
+                ipv6Status = LeakStatus.NOT_AVAILABLE,
                 ipv6Detail = "VPN disconnected",
-                dnsStatus = LeakStatus.LEAKED,
-                dnsDetail = "Using ISP DNS (VPN off)",
+                dnsStatus = if (ispDnsIp != "-") LeakStatus.LEAKED else LeakStatus.UNCERTAIN,
+                dnsDetail = if (ispDnsIp != "-") "Direct ISP DNS ($ispDnsIp)" else "Unreachable",
                 webrtcStatus = LeakStatus.NOT_TESTED,
-                webrtcDetail = "Browser ICE check not available natively",
                 publicIp = directIp,
-                proxyDetection = "Direct Connection (No Proxy)",
-                privacyScore = 0
+                directIspIp = directIp,
+                dnsProvider = ispDnsProvider.ifBlank { "-" },
+                ispDnsIp = ispDnsIp,
+                ipConsistency = "VPN disconnected",
+                isIpConsistent = null,
+                privacyScore = 0,
+                testCoveragePercent = if (directIp != "-" && ispDnsIp != "-") 60 else 0
             )
         }
 
-        // 1. Direct ISP baseline IPv4 (app is excluded from TUN, so NO_PROXY hits real ISP)
+        // 1. Direct ISP baseline IPv4 vs Tunnel IPv4 (2 independent endpoints for IP Consistency)
         val directIpv4 = try {
             JSONObject(fetchUrl("https://api4.ipify.org?format=json", useTunnel = false, timeoutMs = 6000))
                 .optString("ip", "")
@@ -131,23 +138,38 @@ object PrivacyLeakTester {
             ""
         }
 
-        // 2. Tunnel IPv4 & Geo/Proxy info
-        val exitLoc = fetchExitLocation()
-        val tunnelIpv4 = exitLoc?.ip?.ifBlank { null } ?: try {
+        val ipifyTunnelV4 = try {
             JSONObject(fetchUrl("https://api4.ipify.org?format=json", useTunnel = true, timeoutMs = 8000))
                 .optString("ip", "")
         } catch (_: Exception) {
             ""
         }
 
+        val exitLoc = fetchExitLocation()
+        val ipwhoTunnelV4 = exitLoc?.ip ?: ""
+        val tunnelIpv4 = ipifyTunnelV4.ifBlank { ipwhoTunnelV4 }
+
         val (ipv4Status, ipv4Detail) = when {
-            tunnelIpv4.isBlank() -> LeakStatus.UNCERTAIN to "Could not reach IPv4 check"
-            directIpv4.isBlank() -> LeakStatus.UNCERTAIN to "Exit: $tunnelIpv4 (ISP baseline unreachable)"
-            tunnelIpv4 != directIpv4 -> LeakStatus.PROTECTED to "Masked ($tunnelIpv4)"
+            tunnelIpv4.isBlank() -> LeakStatus.UNCERTAIN to "Tunnel IPv4 check failed"
+            directIpv4.isBlank() -> LeakStatus.UNCERTAIN to "Exit: $tunnelIpv4 (ISP baseline offline)"
+            tunnelIpv4 != directIpv4 -> LeakStatus.PROTECTED to "Masked ($tunnelIpv4 != ISP $directIpv4)"
             else -> LeakStatus.LEAKED to "Matches ISP IP ($tunnelIpv4)"
         }
 
-        // 3. IPv6 separate check (tunnel IPv6 + local non-TUN global IPv6 interfaces)
+        // 2. IP Consistency check across independent endpoints
+        val (consistencyText, isConsistent) = when {
+            ipifyTunnelV4.isNotBlank() && ipwhoTunnelV4.isNotBlank() -> {
+                if (ipifyTunnelV4 == ipwhoTunnelV4) {
+                    "Consistent ($ipifyTunnelV4)" to true
+                } else {
+                    "Mismatch ($ipifyTunnelV4 vs $ipwhoTunnelV4)" to false
+                }
+            }
+            tunnelIpv4.isNotBlank() -> "Single source only ($tunnelIpv4)" to null
+            else -> "Unavailable" to null
+        }
+
+        // 3. IPv6 Leak Detection (3 clean states: Protected, Leak Detected, Not Available)
         val localGlobalIpv6 = findNonTunnelGlobalIpv6()
         val directIpv6 = try {
             JSONObject(fetchUrl("https://api6.ipify.org?format=json", useTunnel = false, timeoutMs = 5000))
@@ -163,68 +185,57 @@ object PrivacyLeakTester {
         }
 
         val (ipv6Status, ipv6Detail) = when {
-            directIpv6.isNotBlank() && tunnelIpv6.isBlank() ->
-                LeakStatus.PROTECTED to "IPv6 blocked inside tunnel"
             directIpv6.isNotBlank() && tunnelIpv6 == directIpv6 ->
-                LeakStatus.LEAKED to "IPv6 matches ISP ($tunnelIpv6)"
+                LeakStatus.LEAKED to "Matches ISP IPv6 ($tunnelIpv6)"
+            localGlobalIpv6.isNotEmpty() && directIpv6.isNotBlank() && tunnelIpv6.isBlank() ->
+                LeakStatus.PROTECTED to "ISP IPv6 blocked inside tunnel"
             tunnelIpv6.isNotBlank() && directIpv6.isNotBlank() && tunnelIpv6 != directIpv6 ->
-                LeakStatus.PROTECTED to "IPv6 masked"
-            localGlobalIpv6.isNotEmpty() && directIpv6.isBlank() && tunnelIpv6.isBlank() ->
-                LeakStatus.UNCERTAIN to "Local IPv6 interface present"
-            tunnelIpv6.isBlank() && directIpv6.isBlank() ->
-                LeakStatus.PROTECTED to "No IPv6 leak detected"
+                LeakStatus.PROTECTED to "IPv6 masked ($tunnelIpv6)"
+            tunnelIpv6.isBlank() && directIpv6.isBlank() && localGlobalIpv6.isEmpty() ->
+                LeakStatus.NOT_AVAILABLE to "Device/network has no IPv6"
             else ->
-                LeakStatus.UNCERTAIN to "IPv6 state indeterminate"
+                LeakStatus.NOT_AVAILABLE to "IPv6 unavailable or unrouted"
         }
 
-        // 4. Real DNS Resolver check via edns.ip-api.com
-        val (dnsStatus, dnsDetail) = try {
-            val rawDns = fetchUrl("https://edns.ip-api.com/json", useTunnel = true, timeoutMs = 8000)
-            val dnsObj = JSONObject(rawDns).optJSONObject("dns")
-            val resolverIp = dnsObj?.optString("ip", "") ?: ""
-            val resolverGeo = dnsObj?.optString("geo", "") ?: ""
-            when {
-                resolverIp.isBlank() -> LeakStatus.UNCERTAIN to "Resolver not reported"
-                directIpv4.isNotBlank() && resolverIp == directIpv4 ->
-                    LeakStatus.LEAKED to "ISP resolver exposed ($resolverIp)"
-                else ->
-                    LeakStatus.PROTECTED to "$resolverIp ($resolverGeo)".trim()
-            }
-        } catch (_: Exception) {
-            LeakStatus.UNCERTAIN to "DNS resolver check failed"
+        // 4. Real DNS Leak Detection: compare Direct ISP DNS Resolver vs Tunnel DNS Resolver
+        val (ispDnsIp, _) = fetchDnsResolver(useTunnel = false)
+        val (tunnelDnsIp, tunnelDnsGeo) = fetchDnsResolver(useTunnel = true)
+        val dnsProvider = extractDnsProvider(tunnelDnsGeo)
+
+        val (dnsStatus, dnsDetail) = when {
+            tunnelDnsIp == "-" ->
+                LeakStatus.UNCERTAIN to "Tunnel DNS resolver unreachable"
+            ispDnsIp != "-" && tunnelDnsIp == ispDnsIp ->
+                LeakStatus.LEAKED to "Matches ISP resolver ($tunnelDnsIp)"
+            directIpv4.isNotBlank() && tunnelDnsIp == directIpv4 ->
+                LeakStatus.LEAKED to "Resolver matches ISP IP ($tunnelDnsIp)"
+            else ->
+                LeakStatus.PROTECTED to "Tunnel resolver: $tunnelDnsIp"
         }
 
-        // 5. WebRTC honest assessment (cannot be fully tested via HTTP on Android)
-        val webrtcStatus = LeakStatus.UNCERTAIN
-        val webrtcDetail = "Not Tested (requires browser WebRTC ICE)"
+        // 5. WebRTC stays NOT_TESTED honestly on Android native
+        val webrtcStatus = LeakStatus.NOT_TESTED
 
-        // 6. Proxy detection
-        val proxyText = when (exitLoc?.isProxyOrHosting) {
-            true -> "Proxy / Datacenter IP (${exitLoc.isp.ifBlank { "Detected" }})"
-            false -> "Clean Residential-like IP"
-            null -> if (exitLoc?.isp?.isNotBlank() == true) exitLoc.isp else "Unknown"
-        }
+        // 6. Weighted Privacy Score & Test Coverage
+        var score = 0
+        var coveredWeight = 0
 
-        // 7. Real Privacy Score calculation (max 95 without browser WebRTC verification)
-        var score = 20 // Active VPN tunnel
-        score += when (ipv4Status) {
-            LeakStatus.PROTECTED -> 30
-            LeakStatus.UNCERTAIN -> 10
-            else -> 0
+        if (ipv4Status == LeakStatus.PROTECTED || ipv4Status == LeakStatus.LEAKED) {
+            coveredWeight += WEIGHT_IPV4
+            if (ipv4Status == LeakStatus.PROTECTED) score += WEIGHT_IPV4
         }
-        score += when (ipv6Status) {
-            LeakStatus.PROTECTED -> 20
-            LeakStatus.UNCERTAIN -> 10
-            else -> 0
+        if (ipv6Status == LeakStatus.PROTECTED || ipv6Status == LeakStatus.LEAKED) {
+            coveredWeight += WEIGHT_IPV6
+            if (ipv6Status == LeakStatus.PROTECTED) score += WEIGHT_IPV6
         }
-        score += when (dnsStatus) {
-            LeakStatus.PROTECTED -> 25
-            LeakStatus.UNCERTAIN -> 10
-            else -> 0
+        if (dnsStatus == LeakStatus.PROTECTED || dnsStatus == LeakStatus.LEAKED) {
+            coveredWeight += WEIGHT_DNS
+            if (dnsStatus == LeakStatus.PROTECTED) score += WEIGHT_DNS
         }
-        // WebRTC is UNCERTAIN/NOT_TESTED on native HTTP -> +0 out of 5
+        // WebRTC is NOT_TESTED -> 0 score and 0 coverage
 
         return LeakTestReport(
+            testedAtMs = now,
             ipv4Status = ipv4Status,
             ipv4Detail = ipv4Detail,
             ipv6Status = ipv6Status,
@@ -232,11 +243,42 @@ object PrivacyLeakTester {
             dnsStatus = dnsStatus,
             dnsDetail = dnsDetail,
             webrtcStatus = webrtcStatus,
-            webrtcDetail = webrtcDetail,
             publicIp = tunnelIpv4.ifBlank { "-" },
-            proxyDetection = proxyText,
-            privacyScore = score.coerceIn(0, 100)
+            directIspIp = directIpv4.ifBlank { "-" },
+            dnsProvider = dnsProvider,
+            tunnelDnsIp = tunnelDnsIp,
+            ispDnsIp = ispDnsIp,
+            ipConsistency = consistencyText,
+            isIpConsistent = isConsistent,
+            privacyScore = score.coerceIn(0, 100),
+            testCoveragePercent = coveredWeight.coerceIn(0, 100)
         )
+    }
+
+    private fun fetchDnsResolver(useTunnel: Boolean): Pair<String, String> {
+        return try {
+            val raw = fetchUrl("https://edns.ip-api.com/json", useTunnel = useTunnel, timeoutMs = 8000)
+            val dnsObj = JSONObject(raw).optJSONObject("dns")
+            val ip = dnsObj?.optString("ip", "")?.ifBlank { "-" } ?: "-"
+            val geo = dnsObj?.optString("geo", "") ?: ""
+            ip to geo
+        } catch (_: Exception) {
+            "-" to ""
+        }
+    }
+
+    private fun extractDnsProvider(geo: String): String {
+        if (geo.isBlank()) return "Unknown"
+        val lower = geo.lowercase()
+        return when {
+            lower.contains("google") -> "Google"
+            lower.contains("cloudflare") -> "Cloudflare"
+            lower.contains("quad9") -> "Quad9"
+            lower.contains("opendns") || lower.contains("cisco") -> "OpenDNS"
+            lower.contains("nextdns") -> "NextDNS"
+            lower.contains("adguard") -> "AdGuard"
+            else -> geo.substringAfter(" - ", geo).trim().ifBlank { "Unknown" }
+        }
     }
 
     private fun findNonTunnelGlobalIpv6(): List<String> {
