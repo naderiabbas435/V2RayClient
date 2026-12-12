@@ -6,11 +6,11 @@ plugins {
 
 android {
     namespace = "com.rayclient.v2ray"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.rayclient.v2ray"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 35
         versionCode = 7
         versionName = "1.6.0"
