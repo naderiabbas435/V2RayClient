@@ -29,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +39,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BarChart
@@ -88,9 +98,15 @@ import com.rayclient.v2ray.vpn.TrafficStats
 import com.rayclient.v2ray.vpn.V2RayVpnService
 import com.rayclient.v2ray.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import libv2ray.Libv2ray
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -193,6 +209,7 @@ fun NuvixApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var currentTab by remember { mutableStateOf(NavTab.HOME) }
     var showLeakDetailsScreen by remember { mutableStateOf(false) }
@@ -201,8 +218,16 @@ fun NuvixApp(
     var subscriptions by remember { mutableStateOf(repo.loadSubscriptions()) }
     var selectedId by remember { mutableStateOf(repo.getSelectedId() ?: configs.firstOrNull()?.id) }
 
+    var showAddSheet by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showSubDialog by remember { mutableStateOf(false) }
+    var editingConfig by remember { mutableStateOf<V2RayConfig?>(null) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var protocolFilter by remember { mutableStateOf("ALL") }
+    var sortByPing by remember { mutableStateOf(false) }
+
     var isTestingPing by remember { mutableStateOf(false) }
     var isUpdatingSubs by remember { mutableStateOf(false) }
     var exitLocation by remember { mutableStateOf<ExitLocation?>(null) }
@@ -273,14 +298,18 @@ fun NuvixApp(
         }
     }
 
-    fun toggleConnection() {
+    fun toggleConnection(targetConfig: V2RayConfig? = null) {
+        if (targetConfig != null && targetConfig.id != selectedId) {
+            selectedId = targetConfig.id
+            repo.setSelectedId(targetConfig.id)
+        }
         if (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING) {
             val intent = Intent(context, V2RayVpnService::class.java).apply {
                 action = V2RayVpnService.ACTION_DISCONNECT
             }
             context.startService(intent)
         } else {
-            val active = configs.find { it.id == selectedId }
+            val active = targetConfig ?: configs.find { it.id == selectedId }
             if (active == null) {
                 currentTab = NavTab.SERVERS
                 Toast.makeText(context, "Please add or select a server first", Toast.LENGTH_SHORT).show()
@@ -295,10 +324,10 @@ fun NuvixApp(
         }
     }
 
-    fun importText(text: String) {
-        val parsed = V2RayConfigParser.parseMultiple(text)
+    fun importText(text: String, fileName: String = "") {
+        val parsed = V2RayConfigParser.parseMultiple(text, fileName)
         if (parsed.isEmpty()) {
-            Toast.makeText(context, "No valid vless/vmess/trojan/ss config found", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "No valid config found", Toast.LENGTH_SHORT).show()
             return
         }
         val updated = configs + parsed
@@ -309,6 +338,21 @@ fun NuvixApp(
             repo.setSelectedId(selectedId)
         }
         Toast.makeText(context, "Imported ${parsed.size} server(s)", Toast.LENGTH_SHORT).show()
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val content = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported"
+                importText(content, name)
+            } catch (e: Exception) {
+                Toast.makeText(context, "Failed to read file: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun importFromClipboard() {
@@ -396,23 +440,103 @@ fun NuvixApp(
         }
     }
 
+    fun testSinglePing(target: V2RayConfig) {
+        scope.launch(Dispatchers.IO) {
+            Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
+            val delayMs = withTimeoutOrNull(5000L) {
+                try {
+                    Libv2ray.measureOutboundDelay(target.xrayJson, "https://www.gstatic.com/generate_204")
+                } catch (_: Exception) {
+                    -1L
+                }
+            } ?: -1L
+            withContext(Dispatchers.Main) {
+                val updated = configs.map { if (it.id == target.id) it.copy(latencyMs = delayMs) else it }
+                configs = updated
+                repo.saveConfigs(updated)
+            }
+        }
+    }
+
     fun testAllPings() {
         if (configs.isEmpty() || isTestingPing) return
         isTestingPing = true
         scope.launch(Dispatchers.IO) {
             Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
-            val tested = configs.map { cfg ->
-                val delayMs = try {
-                    Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
-                } catch (_: Exception) {
-                    -1L
-                }
-                cfg.copy(latencyMs = delayMs)
+            val sem = Semaphore(5)
+            val snapshot = configs
+            val tested = coroutineScope {
+                snapshot.map { cfg ->
+                    async {
+                        sem.withPermit {
+                            val delayMs = withTimeoutOrNull(5000L) {
+                                try {
+                                    Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
+                                } catch (_: Exception) {
+                                    -1L
+                                }
+                            } ?: -1L
+                            cfg.copy(latencyMs = delayMs)
+                        }
+                    }
+                }.awaitAll()
             }
             withContext(Dispatchers.Main) {
                 configs = tested
                 repo.saveConfigs(tested)
                 isTestingPing = false
+            }
+        }
+    }
+
+    fun deleteWithUndo(target: V2RayConfig) {
+        val previous = configs
+        val prevSelected = selectedId
+        val updated = configs.filterNot { it.id == target.id }
+        configs = updated
+        repo.saveConfigs(updated)
+        if (selectedId == target.id) {
+            selectedId = updated.firstOrNull()?.id
+            repo.setSelectedId(selectedId)
+        }
+        scope.launch {
+            val res = snackbarHostState.showSnackbar(
+                message = "Deleted ${target.remark}",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                configs = previous
+                selectedId = prevSelected
+                repo.saveConfigs(previous)
+                repo.setSelectedId(prevSelected)
+            }
+        }
+    }
+
+    fun removeDeadServers() {
+        val previous = configs
+        val prevSelected = selectedId
+        val updated = configs.filterNot { it.latencyMs != null && it.latencyMs < 0 }
+        if (updated.size == configs.size) return
+        val removedCount = configs.size - updated.size
+        configs = updated
+        repo.saveConfigs(updated)
+        if (selectedId != null && updated.none { it.id == selectedId }) {
+            selectedId = updated.firstOrNull()?.id
+            repo.setSelectedId(selectedId)
+        }
+        scope.launch {
+            val res = snackbarHostState.showSnackbar(
+                message = "Removed $removedCount timed-out server(s)",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                configs = previous
+                selectedId = prevSelected
+                repo.saveConfigs(previous)
+                repo.setSelectedId(prevSelected)
             }
         }
     }
@@ -442,6 +566,7 @@ fun NuvixApp(
     val activeConfig = configs.find { it.id == selectedId }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -465,18 +590,18 @@ fun NuvixApp(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 actions = {
-                    if (currentTab == NavTab.SERVERS) {
+                    if (currentTab == NavTab.SERVERS && configs.isNotEmpty()) {
+                        IconButton(onClick = {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar) searchQuery = ""
+                        }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search")
+                        }
                         IconButton(onClick = { testAllPings() }, enabled = !isTestingPing) {
-                            Icon(Icons.Rounded.NetworkCheck, contentDescription = "Test Ping")
+                            Icon(Icons.Rounded.NetworkCheck, contentDescription = "Ping All")
                         }
-                        IconButton(onClick = { showSubDialog = true }) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = "Subscriptions")
-                        }
-                        IconButton(onClick = { importFromClipboard() }) {
-                            Icon(Icons.Rounded.ContentPaste, contentDescription = "Import Clipboard")
-                        }
-                        IconButton(onClick = { showAddDialog = true }) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add Config")
+                        IconButton(onClick = { showAddSheet = true }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Add")
                         }
                     }
                 }
@@ -525,25 +650,42 @@ fun NuvixApp(
                 )
                 NavTab.SERVERS -> ServersScreen(
                     configs = configs,
+                    subscriptions = subscriptions,
                     selectedId = selectedId,
+                    vpnState = vpnState,
+                    searchQuery = searchQuery,
+                    showSearchBar = showSearchBar,
+                    protocolFilter = protocolFilter,
+                    sortByPing = sortByPing,
                     isTestingPing = isTestingPing,
+                    onSearchChange = { searchQuery = it },
+                    onProtocolFilterChange = { protocolFilter = it },
+                    onToggleSort = { sortByPing = !sortByPing },
                     onSelect = {
                         selectedId = it.id
                         repo.setSelectedId(it.id)
                     },
-                    onDelete = { cfg ->
-                        val updated = configs.filterNot { it.id == cfg.id }
-                        configs = updated
-                        repo.saveConfigs(updated)
-                        if (selectedId == cfg.id) {
-                            selectedId = updated.firstOrNull()?.id
-                            repo.setSelectedId(selectedId)
-                        }
+                    onQuickConnect = { toggleConnection(it) },
+                    onTestSingle = { testSinglePing(it) },
+                    onEdit = { editingConfig = it },
+                    onCopy = { cfg ->
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(android.content.ClipData.newPlainText("Nuvix Config", cfg.rawUri))
+                        Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
                     },
+                    onShare = { cfg ->
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, cfg.rawUri)
+                        }
+                        context.startActivity(Intent.createChooser(share, "Share Config"))
+                    },
+                    onDelete = { deleteWithUndo(it) },
+                    onRemoveDead = { removeDeadServers() },
                     onOpenSubs = { showSubDialog = true },
                     onImportClipboard = { importFromClipboard() },
-                    onOpenAdd = { showAddDialog = true },
-                    onTestAll = { testAllPings() }
+                    onImportFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onOpenAdd = { showAddDialog = true }
                 )
                 NavTab.STATS -> StatisticsScreen(
                     vpnState = vpnState,
@@ -566,6 +708,83 @@ fun NuvixApp(
         }
     }
 
+    if (showAddSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAddSheet = false },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Add Server", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(4.dp))
+                SheetOptionRow(Icons.Rounded.CloudDownload, "Add / Manage Subscriptions") {
+                    showAddSheet = false
+                    showSubDialog = true
+                }
+                SheetOptionRow(Icons.Rounded.ContentPaste, "Import from Clipboard") {
+                    showAddSheet = false
+                    importFromClipboard()
+                }
+                SheetOptionRow(Icons.Rounded.FileOpen, "Import from File (.txt, .conf, .json)") {
+                    showAddSheet = false
+                    filePickerLauncher.launch(arrayOf("*/*"))
+                }
+                SheetOptionRow(Icons.Rounded.Add, "Paste Config Manually") {
+                    showAddSheet = false
+                    showAddDialog = true
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (editingConfig != null) {
+        val target = editingConfig!!
+        var remarkInput by remember(target.id) { mutableStateOf(target.remark) }
+        AlertDialog(
+            onDismissRequest = { editingConfig = null },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Server Details", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = remarkInput,
+                        onValueChange = { remarkInput = it },
+                        label = { Text("Server Name (Remark)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    StatRow("Protocol", target.protocol)
+                    StatRow("Address", "${target.address}:${target.port}")
+                    if (target.transport.isNotBlank()) StatRow("Transport", target.transport)
+                    if (target.security.isNotBlank()) StatRow("Security", target.security)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val updated = configs.map {
+                        if (it.id == target.id) it.copy(remark = remarkInput.ifBlank { it.remark }) else it
+                    }
+                    configs = updated
+                    repo.saveConfigs(updated)
+                    editingConfig = null
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingConfig = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
     if (showAddDialog) {
         var textInput by remember { mutableStateOf("") }
         AlertDialog(
@@ -576,7 +795,7 @@ fun NuvixApp(
                 OutlinedTextField(
                     value = textInput,
                     onValueChange = { textInput = it },
-                    label = { Text("vless://, vmess://, trojan://, ss:// or JSON") },
+                    label = { Text("vless://, vmess://, trojan://, ss://, socks5://, WG or JSON") },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -686,6 +905,25 @@ fun NuvixApp(
                 }
             }
         )
+    }
+}
+
+@Composable
+fun SheetOptionRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(14.dp))
+            Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        }
     }
 }
 
@@ -1337,14 +1575,29 @@ fun MetricCard(
 @Composable
 fun ServersScreen(
     configs: List<V2RayConfig>,
+    subscriptions: List<SubscriptionItem>,
     selectedId: String?,
+    vpnState: VpnState,
+    searchQuery: String,
+    showSearchBar: Boolean,
+    protocolFilter: String,
+    sortByPing: Boolean,
     isTestingPing: Boolean,
+    onSearchChange: (String) -> Unit,
+    onProtocolFilterChange: (String) -> Unit,
+    onToggleSort: () -> Unit,
     onSelect: (V2RayConfig) -> Unit,
+    onQuickConnect: (V2RayConfig) -> Unit,
+    onTestSingle: (V2RayConfig) -> Unit,
+    onEdit: (V2RayConfig) -> Unit,
+    onCopy: (V2RayConfig) -> Unit,
+    onShare: (V2RayConfig) -> Unit,
     onDelete: (V2RayConfig) -> Unit,
+    onRemoveDead: () -> Unit,
     onOpenSubs: () -> Unit,
     onImportClipboard: () -> Unit,
-    onOpenAdd: () -> Unit,
-    onTestAll: () -> Unit
+    onImportFile: () -> Unit,
+    onOpenAdd: () -> Unit
 ) {
     if (configs.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1355,21 +1608,27 @@ fun ServersScreen(
                 Text("No Servers Yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Import a subscription link or paste a config to get started.",
+                    "Import a subscription link, file, or config to get started.",
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
                     fontSize = 13.sp
                 )
                 Spacer(Modifier.height(20.dp))
-                Button(onClick = onOpenSubs, shape = RoundedCornerShape(16.dp)) {
+                Button(onClick = onOpenSubs, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.78f)) {
                     Icon(Icons.Rounded.CloudDownload, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Add Subscription Link")
                 }
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onImportClipboard, shape = RoundedCornerShape(16.dp)) {
+                OutlinedButton(onClick = onImportClipboard, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.78f)) {
                     Icon(Icons.Rounded.ContentPaste, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Import from Clipboard")
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = onImportFile, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.78f)) {
+                    Icon(Icons.Rounded.FileOpen, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import from File")
                 }
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = onOpenAdd) {
@@ -1378,96 +1637,269 @@ fun ServersScreen(
             }
         }
     } else {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "${configs.size} Servers",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
-                    TextButton(onClick = onTestAll, enabled = !isTestingPing) {
-                        Text(if (isTestingPing) "Testing..." else "Ping All")
-                    }
+        val availableProtocols = remember(configs) {
+            listOf("ALL") + configs.map { it.protocol }.distinct()
+        }
+        val subMap = remember(subscriptions) {
+            subscriptions.associateBy({ it.id }, { it.name })
+        }
+        val deadCount = remember(configs) {
+            configs.count { it.latencyMs != null && it.latencyMs < 0 }
+        }
+        val filtered = remember(configs, searchQuery, protocolFilter, sortByPing) {
+            configs
+                .filter { cfg ->
+                    (protocolFilter == "ALL" || cfg.protocol == protocolFilter) &&
+                        (searchQuery.isBlank() ||
+                            cfg.remark.contains(searchQuery, ignoreCase = true) ||
+                            cfg.address.contains(searchQuery, ignoreCase = true))
                 }
-            }
-            items(configs, key = { it.id }) { config ->
-                val isSelected = config.id == selectedId
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                    tonalElevation = 2.dp,
+                .let { list ->
+                    if (sortByPing) {
+                        list.sortedWith(compareBy<V2RayConfig> {
+                            when {
+                                it.latencyMs == null -> Int.MAX_VALUE - 1
+                                it.latencyMs < 0 -> Int.MAX_VALUE
+                                else -> it.latencyMs.toInt()
+                            }
+                        })
+                    } else list
+                }
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (showSearchBar) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search server name or IP...") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelect(config) }
-                ) {
-                    Row(
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
+            // Filter, Sort & Dead Cleanup Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                availableProtocols.forEach { proto ->
+                    FilterChip(
+                        selected = protocolFilter == proto,
+                        onClick = { onProtocolFilterChange(proto) },
+                        label = { Text(if (proto == "ALL") "All (${configs.size})" else proto, fontSize = 12.sp) }
+                    )
+                }
+                FilterChip(
+                    selected = sortByPing,
+                    onClick = onToggleSort,
+                    leadingIcon = { Icon(Icons.Rounded.Sort, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Sort Ping", fontSize = 12.sp) }
+                )
+                if (deadCount > 0) {
+                    AssistChip(
+                        onClick = onRemoveDead,
+                        leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Clean $deadCount Dead", fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            if (isTestingPing) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered, key = { it.id }) { config ->
+                    val isSelected = config.id == selectedId
+                    val isThisConnected = isSelected && vpnState == VpnState.CONNECTED
+                    val protoColor = protocolColor(config.protocol)
+                    var menuExpanded by remember { mutableStateOf(false) }
+
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                        tonalElevation = 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clickable { onSelect(config) }
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = config.protocol,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = config.remark,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${config.address}:${config.port}",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (config.latencyMs != null) {
-                            val pingText = if (config.latencyMs >= 0) "${config.latencyMs} ms" else "Timeout"
+                            Surface(
+                                color = protoColor.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = config.protocol,
+                                    color = protoColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isSelected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isThisConnected) Color(0xFF10B981) else MaterialTheme.colorScheme.primary)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = config.remark,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                }
+                                val subName = config.subscriptionId?.let { subMap[it] }
+                                val metaParts = buildList {
+                                    add("${config.address}:${config.port}")
+                                    if (config.transport.isNotBlank()) add(config.transport)
+                                    if (config.security.isNotBlank()) add(config.security)
+                                    if (!subName.isNullOrBlank()) add(subName)
+                                }
+                                Text(
+                                    text = metaParts.joinToString(" • "),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // Tappable Single-Server Ping Badge
+                            val pingText = when {
+                                config.latencyMs == null -> "Ping"
+                                config.latencyMs < 0 -> "Timeout"
+                                else -> "${config.latencyMs} ms"
+                            }
                             val pingColor = when {
+                                config.latencyMs == null -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                                 config.latencyMs < 0 -> Color(0xFFEF4444)
-                                config.latencyMs < 300 -> Color(0xFF10B981)
-                                else -> Color(0xFFF59E0B)
+                                config.latencyMs < 150 -> Color(0xFF10B981)
+                                config.latencyMs < 400 -> Color(0xFFF59E0B)
+                                else -> Color(0xFFF97316)
                             }
                             Text(
                                 text = pingText,
                                 color = pingColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(end = 6.dp)
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onTestSingle(config) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
-                        }
-                        IconButton(onClick = { onDelete(config) }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = Color.Gray)
+
+                            // Quick Connect Icon
+                            IconButton(onClick = { onQuickConnect(config) }, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = "Quick Connect",
+                                    tint = if (isThisConnected) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+
+                            // 3-Dot Menu (Test, Edit, Copy, Share, Delete)
+                            Box {
+                                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "More", modifier = Modifier.size(19.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Test Ping") },
+                                        leadingIcon = { Icon(Icons.Rounded.NetworkCheck, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onTestSingle(config)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit / Details") },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onEdit(config)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Copy Link") },
+                                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onCopy(config)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share") },
+                                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onShare(config)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = Color(0xFFEF4444)) },
+                                        leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color(0xFFEF4444)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDelete(config)
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
+    "VLESS" -> Color(0xFF3B82F6)
+    "VMESS" -> Color(0xFF8B5CF6)
+    "TROJAN" -> Color(0xFFEC4899)
+    "SS" -> Color(0xFFF59E0B)
+    "SOCKS5" -> Color(0xFF14B8A6)
+    "WG" -> Color(0xFF10B981)
+    else -> Color(0xFF64748B)
 }
 
 @Composable

@@ -10,6 +10,8 @@ data class V2RayConfig(
     val protocol: String,
     val address: String,
     val port: Int,
+    val transport: String = "",
+    val security: String = "",
     val rawUri: String,
     val xrayJson: String,
     val latencyMs: Long? = null,
@@ -21,6 +23,8 @@ data class V2RayConfig(
         put("protocol", protocol)
         put("address", address)
         put("port", port)
+        put("transport", transport)
+        put("security", security)
         put("rawUri", rawUri)
         put("xrayJson", xrayJson)
         if (latencyMs != null) put("latencyMs", latencyMs)
@@ -34,6 +38,8 @@ data class V2RayConfig(
             protocol = obj.optString("protocol", "UNKNOWN"),
             address = obj.optString("address", ""),
             port = obj.optInt("port", 443),
+            transport = obj.optString("transport", ""),
+            security = obj.optString("security", ""),
             rawUri = obj.optString("rawUri", ""),
             xrayJson = obj.optString("xrayJson", "{}"),
             latencyMs = if (obj.has("latencyMs") && !obj.isNull("latencyMs")) obj.getLong("latencyMs") else null,

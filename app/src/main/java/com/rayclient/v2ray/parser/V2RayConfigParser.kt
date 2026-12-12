@@ -12,10 +12,13 @@ object V2RayConfigParser {
     const val SOCKS_PORT = 10808
     const val HTTP_PORT = 10809
 
-    fun parseMultiple(input: String): List<V2RayConfig> {
+    fun parseMultiple(input: String, fileName: String = ""): List<V2RayConfig> {
         val trimmed = input.trim()
         if (trimmed.startsWith("{")) {
             return listOfNotNull(parseRawJson(trimmed))
+        }
+        if (trimmed.contains("[Interface]") && trimmed.contains("[Peer]")) {
+            return listOfNotNull(parseWireGuardConf(trimmed, fileName.ifBlank { "WireGuard" }))
         }
         return trimmed.lines()
             .map { it.trim() }
@@ -30,7 +33,10 @@ object V2RayConfigParser {
                 uriStr.startsWith("vmess://", ignoreCase = true) -> parseVmess(uriStr)
                 uriStr.startsWith("trojan://", ignoreCase = true) -> parseTrojan(uriStr)
                 uriStr.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(uriStr)
+                uriStr.startsWith("socks5://", ignoreCase = true) ||
+                    uriStr.startsWith("socks://", ignoreCase = true) -> parseSocks(uriStr)
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
+                uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
                 else -> null
             }
         } catch (_: Exception) {
@@ -52,6 +58,8 @@ object V2RayConfigParser {
                 protocol = protocol,
                 address = "custom",
                 port = 443,
+                transport = "json",
+                security = "",
                 rawUri = jsonStr,
                 xrayJson = obj.toString(2)
             )
@@ -96,6 +104,8 @@ object V2RayConfigParser {
             protocol = "VLESS",
             address = host,
             port = port,
+            transport = network.uppercase(),
+            security = if (security != "none") security.uppercase() else "",
             rawUri = uriStr,
             xrayJson = wrapXrayConfig(outbound)
         )
@@ -180,6 +190,8 @@ object V2RayConfigParser {
             protocol = "VMESS",
             address = host,
             port = port,
+            transport = network.uppercase(),
+            security = if (tls != "none") tls.uppercase() else "",
             rawUri = uriStr,
             xrayJson = wrapXrayConfig(outbound)
         )
@@ -212,6 +224,8 @@ object V2RayConfigParser {
             protocol = "TROJAN",
             address = host,
             port = port,
+            transport = network.uppercase(),
+            security = if (security != "none") security.uppercase() else "",
             rawUri = uriStr,
             xrayJson = wrapXrayConfig(outbound)
         )
@@ -272,7 +286,107 @@ object V2RayConfigParser {
             protocol = "SS",
             address = host,
             port = port.toInt(),
+            transport = "AEAD",
+            security = "",
             rawUri = uriStr,
+            xrayJson = wrapXrayConfig(outbound)
+        )
+    }
+
+    private fun parseSocks(uriStr: String): V2RayConfig {
+        val normalized = uriStr.replaceFirst("socks5://", "socks://", ignoreCase = true)
+        val uri = Uri.parse(normalized)
+        val host = uri.host ?: throw IllegalArgumentException("Missing host")
+        val port = if (uri.port > 0) uri.port else 1080
+        val remark = decodeFragment(uri.fragment, "$host:$port")
+        val userInfo = uri.userInfo
+
+        val serverObj = JSONObject().apply {
+            put("address", host)
+            put("port", port)
+            if (!userInfo.isNullOrBlank() && userInfo.contains(":")) {
+                val user = userInfo.substringBefore(":")
+                val pass = userInfo.substringAfter(":")
+                put("users", JSONArray().put(JSONObject().apply {
+                    put("user", user)
+                    put("pass", pass)
+                }))
+            }
+        }
+
+        val outbound = JSONObject().apply {
+            put("tag", "proxy")
+            put("protocol", "socks")
+            put("settings", JSONObject().put("servers", JSONArray().put(serverObj)))
+            put("streamSettings", JSONObject().put("sockopt", defaultSockopt()))
+        }
+
+        return V2RayConfig(
+            remark = remark,
+            protocol = "SOCKS5",
+            address = host,
+            port = port,
+            transport = "SOCKS5",
+            security = "",
+            rawUri = uriStr,
+            xrayJson = wrapXrayConfig(outbound)
+        )
+    }
+
+    private fun parseWireGuardConf(conf: String, defaultName: String): V2RayConfig? {
+        var privateKey = ""
+        var address = "10.0.0.2/32"
+        var publicKey = ""
+        var endpoint = ""
+        var mtu = 1420
+
+        conf.lines().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("[")) return@forEach
+            val idx = line.indexOf('=')
+            if (idx <= 0) return@forEach
+            val key = line.substring(0, idx).trim().lowercase()
+            val value = line.substring(idx + 1).trim()
+            when (key) {
+                "privatekey" -> privateKey = value
+                "address" -> address = value.split(",").first().trim()
+                "mtu" -> mtu = value.toIntOrNull() ?: 1420
+                "publickey" -> publicKey = value
+                "endpoint" -> endpoint = value
+            }
+        }
+
+        if (privateKey.isBlank() || publicKey.isBlank() || endpoint.isBlank()) return null
+        val epColon = endpoint.lastIndexOf(':')
+        if (epColon <= 0) return null
+        val host = endpoint.substring(0, epColon).trim('[', ']')
+        val port = endpoint.substring(epColon + 1).toIntOrNull() ?: 51820
+
+        val peer = JSONObject().apply {
+            put("publicKey", publicKey)
+            put("endpoint", "$host:$port")
+            put("allowedIPs", JSONArray().put("0.0.0.0/0").put("::/0"))
+        }
+
+        val outbound = JSONObject().apply {
+            put("tag", "proxy")
+            put("protocol", "wireguard")
+            put("settings", JSONObject().apply {
+                put("secretKey", privateKey)
+                put("address", JSONArray().put(address))
+                put("peers", JSONArray().put(peer))
+                put("mtu", mtu)
+            })
+        }
+
+        return V2RayConfig(
+            remark = defaultName,
+            protocol = "WG",
+            address = host,
+            port = port,
+            transport = "UDP",
+            security = "NOISE",
+            rawUri = conf,
             xrayJson = wrapXrayConfig(outbound)
         )
     }

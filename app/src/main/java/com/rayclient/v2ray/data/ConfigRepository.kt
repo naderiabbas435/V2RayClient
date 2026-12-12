@@ -15,7 +15,13 @@ class ConfigRepository(context: Context) {
         return V2RayConfig.listFromJson(raw).map { cfg ->
             if (cfg.rawUri.isNotBlank()) {
                 val reparsed = V2RayConfigParser.parseSingleUri(cfg.rawUri)
-                if (reparsed != null) cfg.copy(xrayJson = reparsed.xrayJson) else cfg
+                if (reparsed != null) {
+                    cfg.copy(
+                        xrayJson = reparsed.xrayJson,
+                        transport = cfg.transport.ifBlank { reparsed.transport },
+                        security = cfg.security.ifBlank { reparsed.security }
+                    )
+                } else cfg
             } else {
                 cfg
             }
