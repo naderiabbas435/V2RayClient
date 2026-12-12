@@ -43,7 +43,7 @@ object SubscriptionFetcher {
             return body
         }
         return try {
-            val cleaned = body.replace("\s".toRegex(), "")
+            val cleaned = body.filterNot { it.isWhitespace() }
                 .replace('-', '+')
                 .replace('_', '/')
                 .let { s -> s + "=".repeat((4 - s.length % 4) % 4) }
