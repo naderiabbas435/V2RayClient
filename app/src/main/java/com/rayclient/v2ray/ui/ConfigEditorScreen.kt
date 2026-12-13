@@ -12,13 +12,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +26,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rayclient.v2ray.model.V2RayConfig
+import com.rayclient.v2ray.parser.EditableConfigFields
 import com.rayclient.v2ray.parser.V2RayConfigParser
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,35 +40,51 @@ fun ConfigEditorScreen(
     var fields by remember(config.id) { mutableStateOf(V2RayConfigParser.extractEditableFields(config)) }
     var showSecret by remember { mutableStateOf(false) }
 
-    val isNpvContainer = config.protocol == "NPVT" || config.protocol == "NPVS" || config.protocol == "ROCKET"
     val portInt = fields.port.toIntOrNull()
-    val isPortValid = isNpvContainer || (portInt != null && portInt in 1..65535)
-    val isAddressValid = isNpvContainer || fields.address.isNotBlank()
+    val isPortValid = portInt != null && portInt in 1..65535
+    val isAddressValid = fields.address.isNotBlank()
 
     fun buildUpdatedConfig(): V2RayConfig? {
         if (!isPortValid || !isAddressValid) return null
-        return V2RayConfigParser.applyEditedFields(config, fields)
+        val rebuiltUri = V2RayConfigParser.buildUriFromFields(fields)
+        if (rebuiltUri.isBlank()) {
+            return config.copy(
+                remark = fields.remark.ifBlank { config.remark },
+                address = fields.address.trim(),
+                port = portInt!!
+            )
+        }
+        val parsed = V2RayConfigParser.parseSingleUri(rebuiltUri) ?: return null
+        return config.copy(
+            remark = fields.remark.ifBlank { parsed.remark },
+            address = parsed.address,
+            port = parsed.port,
+            transport = parsed.transport,
+            security = parsed.security,
+            rawUri = rebuiltUri,
+            xrayJson = parsed.xrayJson
+        )
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Column {
-                        Text("Edit Configuration", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(
-                            text = "${config.protocol} • ${config.address}:${config.port}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                    }
-                },
+                title = { Text("Edit ${fields.protocol} Config", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        val updated = buildUpdatedConfig()
+                        val textToCopy = updated?.rawUri ?: config.rawUri
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("Nuvix Config", textToCopy))
+                        Toast.makeText(context, "Config link copied", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Link")
+                    }
                     IconButton(
                         enabled = isPortValid && isAddressValid,
                         onClick = {
@@ -98,20 +113,17 @@ fun ConfigEditorScreen(
             Text("General", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
 
             EditorField("Name / Remark", fields.remark) { fields = fields.copy(remark = it) }
-
-            if (!isNpvContainer) {
-                EditorField(
-                    label = if (fields.protocol == "WG") "Endpoint Host (IP or Domain)" else "Address (IP or Domain)",
-                    value = fields.address,
-                    isError = !isAddressValid
-                ) { fields = fields.copy(address = it) }
-                EditorField(
-                    label = "Port (1 - 65535)",
-                    value = fields.port,
-                    isError = !isPortValid,
-                    keyboardType = KeyboardType.Number
-                ) { fields = fields.copy(port = it) }
-            }
+            EditorField(
+                label = "Address (IP or Domain)",
+                value = fields.address,
+                isError = !isAddressValid
+            ) { fields = fields.copy(address = it) }
+            EditorField(
+                label = "Port (1 - 65535)",
+                value = fields.port,
+                isError = !isPortValid,
+                keyboardType = KeyboardType.Number
+            ) { fields = fields.copy(port = it) }
 
             Spacer(Modifier.height(4.dp))
             Text("${fields.protocol} Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
@@ -180,91 +192,6 @@ fun ConfigEditorScreen(
                         fields = fields.copy(uuidOrPassword = it)
                     }
                 }
-                "WG" -> {
-                    SecretEditorField("PrivateKey", fields.uuidOrPassword, showSecret, { showSecret = !showSecret }) {
-                        fields = fields.copy(uuidOrPassword = it)
-                    }
-                    EditorField("Peer PublicKey", fields.wgPublicKey) { fields = fields.copy(wgPublicKey = it) }
-                    EditorField("Interface Address (e.g. 10.0.0.2/32)", fields.wgAddress) { fields = fields.copy(wgAddress = it) }
-                    EditorField("MTU", fields.wgMtu, keyboardType = KeyboardType.Number) { fields = fields.copy(wgMtu = it) }
-                    EditorField("Reserved (optional, e.g. 0,0,0)", fields.wgReserved) { fields = fields.copy(wgReserved = it) }
-                }
-                "OVPN" -> {
-                    EditorField("Protocol (udp / tcp)", fields.ovpnProto) { fields = fields.copy(ovpnProto = it) }
-                    EditorField("Cipher", fields.ovpnCipher) { fields = fields.copy(ovpnCipher = it) }
-                    EditorField("Username (if required)", fields.ovpnUser) { fields = fields.copy(ovpnUser = it) }
-                    SecretEditorField("Password (if required)", fields.uuidOrPassword, showSecret, { showSecret = !showSecret }) {
-                        fields = fields.copy(uuidOrPassword = it)
-                    }
-                    OutlinedTextField(
-                        value = fields.ovpnRawText,
-                        onValueChange = { fields = fields.copy(ovpnRawText = it) },
-                        label = { Text("Raw .ovpn Profile") },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp)
-                    )
-                }
-                "MTPROTO" -> {
-                    SecretEditorField("MTProto Secret", fields.mtprotoSecret, showSecret, { showSecret = !showSecret }) {
-                        fields = fields.copy(mtprotoSecret = it)
-                    }
-                    Text(
-                        text = "MTProto connects directly inside Telegram using tg://proxy.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                    )
-                }
-                "NPVT", "NPVS", "ROCKET" -> {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = if (config.isLockedContainer) "Unlocked Protected Container" else "Open ${config.protocol} Container",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
-                                )
-                            }
-                            Text(
-                                text = "Container Type: ${config.protocol}",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
-                            )
-                            Text(
-                                text = "Transport / Profile: ${config.transport}",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
-                            )
-                            Text(
-                                text = "Server: ${config.address}:${config.port}",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
-                            )
-                            if (config.isLockedContainer) {
-                                Text(
-                                    text = "Internal parameters are protected. You can rename this server without re-entering its password.",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -273,22 +200,20 @@ fun ConfigEditorScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (!config.isLockedContainer) {
-                    OutlinedButton(
-                        onClick = {
-                            val updated = buildUpdatedConfig()
-                            val textToCopy = updated?.rawUri ?: config.rawUri
-                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("Nuvix Config", textToCopy))
-                            Toast.makeText(context, "Config copied", Toast.LENGTH_SHORT).show()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy")
-                    }
+                OutlinedButton(
+                    onClick = {
+                        val updated = buildUpdatedConfig()
+                        val textToCopy = updated?.rawUri ?: config.rawUri
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("Nuvix Config", textToCopy))
+                        Toast.makeText(context, "Config link copied", Toast.LENGTH_SHORT).show()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy Link")
                 }
                 Button(
                     enabled = isPortValid && isAddressValid,
@@ -346,8 +271,8 @@ fun SecretEditorField(
         trailingIcon = {
             IconButton(onClick = onToggleVisible) {
                 Icon(
-                    imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = "Toggle visibility"
+                    if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = "Toggle Visibility"
                 )
             }
         },

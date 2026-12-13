@@ -366,54 +366,5 @@ class V2RayVpnService : VpnService() {
 
         private val _activeServerName = MutableStateFlow("No Server Selected")
         val activeServerName: StateFlow<String> = _activeServerName.asStateFlow()
-
-        private val _ovpnLogs = MutableStateFlow<List<String>>(emptyList())
-        val ovpnLogs: StateFlow<List<String>> = _ovpnLogs.asStateFlow()
-
-        fun appendOvpnLog(line: String) {
-            if (line.isBlank()) return
-            val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-            val entry = "[$ts] $line"
-            val current = _ovpnLogs.value
-            _ovpnLogs.value = (current + entry).takeLast(120)
-        }
-
-        fun clearOvpnLogs() {
-            _ovpnLogs.value = emptyList()
-        }
-
-        fun setExternalState(state: VpnState, message: String, serverName: String? = null) {
-            if (!serverName.isNullOrBlank()) {
-                _activeServerName.value = serverName
-            }
-            _vpnState.value = state
-            _statusMessage.value = message
-            when (state) {
-                VpnState.CONNECTED -> {
-                    val now = System.currentTimeMillis()
-                    _connectedSinceMs.value = now
-                    _lastConnectedAtMs.value = now
-                    _connectionQuality.value = ConnectionQuality.GOOD
-                }
-                VpnState.DISCONNECTED, VpnState.ERROR -> {
-                    _connectedSinceMs.value = 0L
-                    _trafficStats.value = TrafficStats()
-                    _liveLatencyMs.value = null
-                    _connectionQuality.value = ConnectionQuality.IDLE
-                }
-                VpnState.CONNECTING -> {
-                    _connectionQuality.value = ConnectionQuality.IDLE
-                }
-            }
-        }
-
-        fun updateExternalTraffic(rxBps: Long, txBps: Long, rxTotal: Long, txTotal: Long) {
-            _trafficStats.value = TrafficStats(
-                txBytes = txTotal.coerceAtLeast(0L),
-                rxBytes = rxTotal.coerceAtLeast(0L),
-                txSpeedBps = txBps.coerceAtLeast(0L),
-                rxSpeedBps = rxBps.coerceAtLeast(0L)
-            )
-        }
     }
 }

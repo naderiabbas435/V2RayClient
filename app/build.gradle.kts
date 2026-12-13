@@ -6,14 +6,14 @@ plugins {
 
 android {
     namespace = "com.rayclient.v2ray"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.rayclient.v2ray"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.9.0"
+        versionCode = 6
+        versionName = "1.5.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -65,11 +65,4 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("ai.bongotech:bongovpn:1.0.3")
-}
-
-tasks.configureEach {
-    if (name.contains("AarMetadata")) {
-        enabled = false
-    }
 }
