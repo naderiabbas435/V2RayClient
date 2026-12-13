@@ -41,8 +41,89 @@ object V2RayConfigParser {
     const val SOCKS_PORT = 10808
     const val HTTP_PORT = 10809
 
+    fun isOpenVpnConfig(text: String): Boolean {
+        val lower = text.lowercase()
+        val hasClientOrDev = Regex("(^|\n)\s*(client|dev\s+tun|dev\s+tap)\b").containsMatchIn(lower)
+        val hasRemoteOrInline = Regex("(^|\n)\s*(remote\s+|proto\s+|<ca>|<cert>|<key>|<tls-auth>|<tls-crypt>)").containsMatchIn(lower)
+        return (hasClientOrDev && hasRemoteOrInline) ||
+            (lower.contains("<ca>") && lower.contains("remote "))
+    }
+
+    fun needsAuthUserPass(ovpnText: String): Boolean {
+        val hasDirective = Regex("(^|\n)\s*auth-user-pass(\s|\r|\n|$)", RegexOption.IGNORE_CASE)
+            .containsMatchIn(ovpnText)
+        val hasInlineAuth = ovpnText.contains("<auth-user-pass>", ignoreCase = true)
+        return hasDirective && !hasInlineAuth
+    }
+
+    fun parseOpenVpn(rawText: String, fileName: String = ""): V2RayConfig? {
+        val cleaned = rawText
+            .removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .trim()
+        if (cleaned.isBlank() || !isOpenVpnConfig(cleaned)) return null
+
+        var remoteHost = ""
+        var remotePort = 1194
+        var proto = "udp"
+        for (line in cleaned.lines()) {
+            val t = line.trim()
+            if (t.startsWith("#") || t.startsWith(";")) continue
+            val parts = t.split(Regex("\\s+"))
+            when (parts.firstOrNull()?.lowercase()) {
+                "remote" -> {
+                    if (parts.size >= 2 && remoteHost.isBlank()) {
+                        remoteHost = parts[1]
+                        if (parts.size >= 3) {
+                            remotePort = parts[2].toIntOrNull() ?: remotePort
+                        }
+                        if (parts.size >= 4) {
+                            proto = parts[3].lowercase()
+                        }
+                    }
+                }
+                "port" -> {
+                    if (parts.size >= 2) {
+                        remotePort = parts[1].toIntOrNull() ?: remotePort
+                    }
+                }
+                "proto" -> {
+                    if (parts.size >= 2) {
+                        proto = parts[1].lowercase().removeSuffix("4").removeSuffix("6")
+                    }
+                }
+            }
+        }
+
+        val cleanName = fileName
+            .substringAfterLast('/')
+            .removeSuffix(".ovpn")
+            .removeSuffix(".OVPN")
+            .trim()
+        val remark = cleanName.ifBlank {
+            if (remoteHost.isNotBlank()) "OpenVPN ($remoteHost)" else "OpenVPN"
+        }
+
+        return V2RayConfig(
+            remark = remark,
+            protocol = "OPENVPN",
+            address = remoteHost.ifBlank { "openvpn" },
+            port = remotePort,
+            transport = proto.uppercase(),
+            security = if (cleaned.contains("<tls-crypt>", ignoreCase = true)) "tls-crypt"
+            else if (cleaned.contains("<tls-auth>", ignoreCase = true)) "tls-auth"
+            else "TLS",
+            rawUri = cleaned,
+            xrayJson = cleaned
+        )
+    }
+
     fun parseMultiple(input: String, fileName: String = ""): List<V2RayConfig> {
-        val trimmed = input.trim()
+        val trimmed = input.removePrefix("\uFEFF").trim()
+        if (isOpenVpnConfig(trimmed) || fileName.endsWith(".ovpn", ignoreCase = true)) {
+            return listOfNotNull(parseOpenVpn(trimmed, fileName))
+        }
         if (trimmed.startsWith("{")) {
             return listOfNotNull(parseRawJson(trimmed))
         }
@@ -66,6 +147,7 @@ object V2RayConfigParser {
                     uriStr.startsWith("socks://", ignoreCase = true) -> parseSocks(uriStr)
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
+                isOpenVpnConfig(uriStr) -> parseOpenVpn(uriStr, "OpenVPN")
                 else -> null
             }
         } catch (_: Exception) {

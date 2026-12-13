@@ -39,12 +39,18 @@ fun ConfigEditorScreen(
     val context = LocalContext.current
     var fields by remember(config.id) { mutableStateOf(V2RayConfigParser.extractEditableFields(config)) }
     var showSecret by remember { mutableStateOf(false) }
+    val isOpenVpn = config.protocol.equals("OPENVPN", ignoreCase = true)
+    var rawOvpnText by remember(config.id) { mutableStateOf(config.xrayJson) }
 
     val portInt = fields.port.toIntOrNull()
     val isPortValid = portInt != null && portInt in 1..65535
     val isAddressValid = fields.address.isNotBlank()
 
     fun buildUpdatedConfig(): V2RayConfig? {
+        if (isOpenVpn) {
+            val parsed = V2RayConfigParser.parseOpenVpn(rawOvpnText, fields.remark)
+            return parsed?.copy(id = config.id, remark = fields.remark.ifBlank { parsed.remark }, latencyMs = config.latencyMs, subscriptionId = config.subscriptionId)
+        }
         if (!isPortValid || !isAddressValid) return null
         val rebuiltUri = V2RayConfigParser.buildUriFromFields(fields)
         if (rebuiltUri.isBlank()) {
@@ -113,6 +119,17 @@ fun ConfigEditorScreen(
             Text("General", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
 
             EditorField("Name / Remark", fields.remark) { fields = fields.copy(remark = it) }
+            if (isOpenVpn) {
+                OutlinedTextField(
+                    value = rawOvpnText,
+                    onValueChange = { rawOvpnText = it },
+                    label = { Text("OpenVPN Profile (.ovpn)") },
+                    minLines = 10,
+                    maxLines = 22,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                return@Column
+            }
             EditorField(
                 label = "Address (IP or Domain)",
                 value = fields.address,

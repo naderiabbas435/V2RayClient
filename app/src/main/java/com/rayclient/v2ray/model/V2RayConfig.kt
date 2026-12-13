@@ -114,3 +114,9 @@ enum class AccentPreset(val label: String, val primaryHex: Long, val secondaryHe
     VIOLET("Violet", 0xFF8B5CF6, 0xFFA78BFA),
     CORAL("Coral", 0xFFF43F5E, 0xFFFB7185)
 }
+
+enum class EngineMode(val label: String, val subtitle: String) {
+    AUTO("Auto", "Smart detect & switch between Xray and OpenVPN"),
+    XRAY("Xray", "Force Xray Core (VLESS, VMess, Trojan, SS, WG, SOCKS)"),
+    OPENVPN("OpenVPN", "Force official OpenVPN Core (.ovpn profiles)")
+}

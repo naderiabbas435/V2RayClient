@@ -2,6 +2,7 @@ package com.rayclient.v2ray.data
 
 import android.content.Context
 import com.rayclient.v2ray.model.AccentPreset
+import com.rayclient.v2ray.model.EngineMode
 import com.rayclient.v2ray.model.SubscriptionItem
 import com.rayclient.v2ray.model.ThemeMode
 import com.rayclient.v2ray.model.V2RayConfig
@@ -13,7 +14,9 @@ class ConfigRepository(context: Context) {
     fun loadConfigs(): List<V2RayConfig> {
         val raw = prefs.getString(KEY_CONFIGS, "") ?: ""
         return V2RayConfig.listFromJson(raw).map { cfg ->
-            if (cfg.rawUri.isNotBlank()) {
+            if (cfg.protocol.equals("OPENVPN", ignoreCase = true)) {
+                cfg
+            } else if (cfg.rawUri.isNotBlank()) {
                 val reparsed = V2RayConfigParser.parseSingleUri(cfg.rawUri)
                 if (reparsed != null) {
                     cfg.copy(
@@ -45,6 +48,32 @@ class ConfigRepository(context: Context) {
 
     fun setSelectedId(id: String?) {
         prefs.edit().putString(KEY_SELECTED_ID, id).apply()
+    }
+
+    fun getEngineMode(): EngineMode {
+        val name = prefs.getString(KEY_ENGINE_MODE, EngineMode.AUTO.name)
+        return try {
+            EngineMode.valueOf(name ?: EngineMode.AUTO.name)
+        } catch (_: Exception) {
+            EngineMode.AUTO
+        }
+    }
+
+    fun setEngineMode(mode: EngineMode) {
+        prefs.edit().putString(KEY_ENGINE_MODE, mode.name).apply()
+    }
+
+    fun getOpenVpnCreds(configId: String): Pair<String, String> {
+        val user = prefs.getString("ovpn_user_$configId", "") ?: ""
+        val pass = prefs.getString("ovpn_pass_$configId", "") ?: ""
+        return user to pass
+    }
+
+    fun saveOpenVpnCreds(configId: String, username: String, password: String) {
+        prefs.edit()
+            .putString("ovpn_user_$configId", username)
+            .putString("ovpn_pass_$configId", password)
+            .apply()
     }
 
     fun getThemeMode(): ThemeMode {
@@ -83,6 +112,7 @@ class ConfigRepository(context: Context) {
         private const val KEY_CONFIGS = "configs_json"
         private const val KEY_SUBS = "subscriptions_json"
         private const val KEY_SELECTED_ID = "selected_config_id"
+        private const val KEY_ENGINE_MODE = "engine_mode"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_ACCENT = "accent_preset"
