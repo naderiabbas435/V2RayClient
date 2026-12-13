@@ -38,46 +38,55 @@ object OpenVpnManager {
     private var listenersRegistered = false
     private var appContext: Context? = null
 
-    private val stateListener = VpnStatus.StateListener { state, logmessage, _, level, _ ->
-        val msg = logmessage?.takeIf { it.isNotBlank() } ?: state ?: ""
-        when (level) {
-            ConnectionStatus.LEVEL_CONNECTED -> {
-                _vpnState.value = VpnState.CONNECTED
-                _statusMessage.value = "Connected (OpenVPN)"
-                if (_connectedSinceMs.value == 0L) {
-                    _connectedSinceMs.value = System.currentTimeMillis()
+    private val stateListener: VpnStatus.StateListener = java.lang.reflect.Proxy.newProxyInstance(
+        VpnStatus.StateListener::class.java.classLoader,
+        arrayOf(VpnStatus.StateListener::class.java)
+    ) { _, method, args ->
+        if (method.name == "updateState" && args != null && args.size >= 4) {
+            val state = args[0] as? String
+            val logmessage = args[1] as? String
+            val level = args[3] as? ConnectionStatus
+            val msg = logmessage?.takeIf { it.isNotBlank() } ?: state ?: ""
+            when (level) {
+                ConnectionStatus.LEVEL_CONNECTED -> {
+                    _vpnState.value = VpnState.CONNECTED
+                    _statusMessage.value = "Connected (OpenVPN)"
+                    if (_connectedSinceMs.value == 0L) {
+                        _connectedSinceMs.value = System.currentTimeMillis()
+                    }
+                    _authRequired.value = false
                 }
-                _authRequired.value = false
-            }
-            ConnectionStatus.LEVEL_AUTH_FAILED -> {
-                _vpnState.value = VpnState.ERROR
-                _statusMessage.value = "OpenVPN authentication failed"
-                _connectedSinceMs.value = 0L
-                _authRequired.value = true
-            }
-            ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED,
-            ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
-            ConnectionStatus.LEVEL_START,
-            ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> {
-                _vpnState.value = VpnState.CONNECTING
-                _statusMessage.value = if (msg.isNotBlank()) "OpenVPN: $msg" else "Connecting OpenVPN..."
-            }
-            ConnectionStatus.LEVEL_NONETWORK -> {
-                _vpnState.value = VpnState.CONNECTING
-                _statusMessage.value = "OpenVPN: Waiting for network"
-            }
-            ConnectionStatus.LEVEL_NOTCONNECTED,
-            ConnectionStatus.UNKNOWN_LEVEL,
-            null -> {
-                if (_vpnState.value != VpnState.ERROR) {
-                    _vpnState.value = VpnState.DISCONNECTED
-                    _statusMessage.value = "Disconnected"
+                ConnectionStatus.LEVEL_AUTH_FAILED -> {
+                    _vpnState.value = VpnState.ERROR
+                    _statusMessage.value = "OpenVPN authentication failed"
+                    _connectedSinceMs.value = 0L
+                    _authRequired.value = true
                 }
-                _connectedSinceMs.value = 0L
-                _trafficStats.value = TrafficStats()
+                ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED,
+                ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
+                ConnectionStatus.LEVEL_START,
+                ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> {
+                    _vpnState.value = VpnState.CONNECTING
+                    _statusMessage.value = if (msg.isNotBlank()) "OpenVPN: $msg" else "Connecting OpenVPN..."
+                }
+                ConnectionStatus.LEVEL_NONETWORK -> {
+                    _vpnState.value = VpnState.CONNECTING
+                    _statusMessage.value = "OpenVPN: Waiting for network"
+                }
+                ConnectionStatus.LEVEL_NOTCONNECTED,
+                ConnectionStatus.UNKNOWN_LEVEL,
+                null -> {
+                    if (_vpnState.value != VpnState.ERROR) {
+                        _vpnState.value = VpnState.DISCONNECTED
+                        _statusMessage.value = "Disconnected"
+                    }
+                    _connectedSinceMs.value = 0L
+                    _trafficStats.value = TrafficStats()
+                }
             }
         }
-    }
+        null
+    } as VpnStatus.StateListener
 
     private val logListener = VpnStatus.LogListener { logItem: LogItem ->
         val ctx = appContext
@@ -173,7 +182,7 @@ object OpenVpnManager {
             }
 
             ProfileManager.setTemporaryProfile(vp)
-            VPNLaunchHelper.startOpenVpn(vp, context)
+            launchOpenVpnSafe(vp, context)
             Result.success(Unit)
         } catch (e: Exception) {
             _vpnState.value = VpnState.ERROR
@@ -181,6 +190,26 @@ object OpenVpnManager {
             logs.add("ERROR: ${e.message}")
             Result.failure(e)
         }
+    }
+
+    private fun launchOpenVpnSafe(vp: VpnProfile, context: Context) {
+        val cls = VPNLaunchHelper::class.java
+        val m4 = cls.methods.firstOrNull { it.name == "startOpenVpn" && it.parameterTypes.size == 4 }
+        if (m4 != null) {
+            m4.invoke(null, vp, context, "NuvixVPN", true)
+            return
+        }
+        val m3 = cls.methods.firstOrNull { it.name == "startOpenVpn" && it.parameterTypes.size == 3 }
+        if (m3 != null) {
+            m3.invoke(null, vp, context, "NuvixVPN")
+            return
+        }
+        val m2 = cls.methods.firstOrNull { it.name == "startOpenVpn" && it.parameterTypes.size == 2 }
+        if (m2 != null) {
+            m2.invoke(null, vp, context)
+            return
+        }
+        throw IllegalStateException("No compatible startOpenVpn method found")
     }
 
     fun stop(context: Context) {

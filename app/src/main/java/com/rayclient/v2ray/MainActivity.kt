@@ -846,6 +846,8 @@ fun NuvixApp(
             when (currentTab) {
                 NavTab.HOME -> DashboardScreen(
                     vpnState = vpnState,
+                    engineMode = engineMode,
+                    onOpenOvpnLog = { showOvpnLogDialog = true },
                     statusMsg = statusMsg,
                     activeConfig = activeConfig,
                     exitLocation = exitLocation,
@@ -915,6 +917,11 @@ fun NuvixApp(
                     totalSubs = subscriptions.size
                 )
                 NavTab.SETTINGS -> SettingsScreen(
+                    engineMode = engineMode,
+                    onEngineModeChange = {
+                        engineMode = it
+                        repo.setEngineMode(it)
+                    },
                     themeMode = themeMode,
                     onThemeModeChange = onThemeModeChange,
                     dynamicColor = dynamicColor,
