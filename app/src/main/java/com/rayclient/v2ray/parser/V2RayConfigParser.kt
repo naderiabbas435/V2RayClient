@@ -38,7 +38,8 @@ data class EditableConfigFields(
     val ovpnProto: String = "udp",
     val ovpnCipher: String = "AES-256-GCM",
     val ovpnUser: String = "",
-    val ovpnRawText: String = ""
+    val ovpnRawText: String = "",
+    val mtprotoSecret: String = ""
 )
 
 object V2RayConfigParser {
@@ -76,6 +77,10 @@ object V2RayConfigParser {
                     uriStr.startsWith("socks://", ignoreCase = true) -> parseSocks(uriStr)
                 uriStr.startsWith("wg://", ignoreCase = true) ||
                     uriStr.startsWith("wireguard://", ignoreCase = true) -> parseWireGuardUri(uriStr)
+                uriStr.startsWith("tg://proxy", ignoreCase = true) ||
+                    uriStr.startsWith("https://t.me/proxy", ignoreCase = true) ||
+                    uriStr.startsWith("http://t.me/proxy", ignoreCase = true) -> parseMtProto(uriStr)
+                uriStr.startsWith("rocket://", ignoreCase = true) -> parseRocketUri(uriStr)
                 looksLikeOpenVpn(uriStr, "") -> parseOpenVpn(uriStr, "OpenVPN")
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
@@ -231,6 +236,17 @@ object V2RayConfigParser {
                 )
             }.getOrDefault(EditableConfigFields(protocol = "WG", remark = config.remark, address = config.address, port = config.port.toString()))
 
+            "MTPROTO" -> runCatching {
+                val uri = Uri.parse(raw)
+                EditableConfigFields(
+                    protocol = "MTPROTO",
+                    remark = config.remark,
+                    address = uri.getQueryParameter("server") ?: config.address,
+                    port = uri.getQueryParameter("port") ?: config.port.toString(),
+                    mtprotoSecret = uri.getQueryParameter("secret") ?: ""
+                )
+            }.getOrDefault(EditableConfigFields(protocol = "MTPROTO", remark = config.remark, address = config.address, port = config.port.toString()))
+
             "OVPN" -> EditableConfigFields(
                 protocol = "OVPN",
                 remark = config.remark,
@@ -351,6 +367,8 @@ object V2RayConfigParser {
                 if (f.wgReserved.isNotBlank()) appendLine("Reserved = ${f.wgReserved.trim()}")
             }.trim()
 
+            "MTPROTO" -> "tg://proxy?server=${encParam(f.address.trim())}&port=$portNum&secret=${encParam(f.mtprotoSecret.trim())}"
+
             "OVPN" -> updateOvpnRaw(
                 raw = f.ovpnRawText,
                 host = f.address.trim(),
@@ -465,6 +483,46 @@ object V2RayConfigParser {
             xrayJson = "",
             extraMeta = if (needsAuth) "Auth Required" else "OpenVPN"
         )
+    }
+
+    private fun parseMtProto(uriStr: String): V2RayConfig? {
+        val uri = Uri.parse(uriStr)
+        val server = uri.getQueryParameter("server")?.trim() ?: return null
+        val port = uri.getQueryParameter("port")?.toIntOrNull()?.coerceIn(1, 65535) ?: 443
+        val secret = uri.getQueryParameter("secret")?.trim() ?: return null
+        val secMode = when {
+            secret.startsWith("ee", ignoreCase = true) -> "FakeTLS"
+            secret.startsWith("dd", ignoreCase = true) -> "Randomized"
+            else -> "MTProto"
+        }
+        val normalized = "tg://proxy?server=${encParam(server)}&port=$port&secret=${encParam(secret)}"
+        return V2RayConfig(
+            remark = "Telegram $server:$port",
+            protocol = "MTPROTO",
+            address = server,
+            port = port,
+            transport = "TELEGRAM",
+            security = secMode,
+            rawUri = normalized,
+            xrayJson = "",
+            extraMeta = "Telegram Proxy"
+        )
+    }
+
+    private fun parseRocketUri(uriStr: String): V2RayConfig? {
+        val payload = uriStr.substringAfter("://").trim()
+        val decoded = decodeBase64(payload).trim()
+        if (decoded.isNotEmpty() && (decoded.contains("://") || decoded.startsWith("{") || decoded.contains("[Interface]"))) {
+            val inner = parseSingleUri(decoded)
+            if (inner != null) {
+                return inner.copy(
+                    protocol = "ROCKET",
+                    transport = "${inner.protocol} • ${inner.transport}".trim(' ', '•'),
+                    extraMeta = "RocketVPN"
+                )
+            }
+        }
+        return null
     }
 
     private fun parseWireGuardUri(uriStr: String): V2RayConfig? {

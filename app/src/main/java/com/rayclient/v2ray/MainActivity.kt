@@ -99,6 +99,9 @@ import com.rayclient.v2ray.net.ExitLocation
 import com.rayclient.v2ray.net.LeakStatus
 import com.rayclient.v2ray.net.LeakTestReport
 import com.rayclient.v2ray.net.PrivacyLeakTester
+import com.rayclient.v2ray.core.CoreManager
+import com.rayclient.v2ray.core.EngineKind
+import com.rayclient.v2ray.core.ProtocolDetector
 import com.rayclient.v2ray.parser.NpvContainerParser
 import com.rayclient.v2ray.parser.NpvImportResult
 import com.rayclient.v2ray.parser.V2RayConfigParser
@@ -216,6 +219,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::bongoVpn.isInitialized) {
+            runCatching { bongoVpn.release() }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -268,7 +278,7 @@ fun NuvixApp(
     var editingConfig by remember { mutableStateOf<V2RayConfig?>(null) }
     var pendingLockedNpv by remember { mutableStateOf<NpvImportResult.NeedsPassword?>(null) }
     var npvPasswordError by remember { mutableStateOf<String?>(null) }
-    var activeEngine by remember { mutableStateOf("XRAY") }
+    val coreManager = remember(bongoVpn) { CoreManager(context, bongoVpn) }
     var pendingOvpnAuthConfig by remember { mutableStateOf<V2RayConfig?>(null) }
     var showOvpnLogsDialog by remember { mutableStateOf(false) }
     val ovpnLogs by V2RayVpnService.ovpnLogs.collectAsState()
@@ -340,19 +350,19 @@ fun NuvixApp(
             }
             override fun onVpnStopped() {
                 V2RayVpnService.appendOvpnLog("STOPPED: OpenVPN disconnected")
-                if (activeEngine == "OVPN") {
+                if (coreManager.activeEngine == EngineKind.OPENVPN) {
                     V2RayVpnService.setExternalState(VpnState.DISCONNECTED, "Disconnected")
                 }
             }
             override fun onStatusUpdate(status: String) {
                 V2RayVpnService.appendOvpnLog("STATUS: $status")
-                if (activeEngine == "OVPN" && V2RayVpnService.vpnState.value != VpnState.CONNECTED) {
+                if (coreManager.activeEngine == EngineKind.OPENVPN && V2RayVpnService.vpnState.value != VpnState.CONNECTED) {
                     V2RayVpnService.setExternalState(VpnState.CONNECTING, status)
                 }
             }
             override fun onError(errorMessage: String) {
                 V2RayVpnService.appendOvpnLog("ERROR: $errorMessage")
-                if (activeEngine == "OVPN") {
+                if (coreManager.activeEngine == EngineKind.OPENVPN) {
                     V2RayVpnService.setExternalState(VpnState.ERROR, errorMessage)
                     val lower = errorMessage.lowercase()
                     if (lower.contains("auth") || lower.contains("username") || lower.contains("password")) {
@@ -364,7 +374,7 @@ fun NuvixApp(
                 }
             }
             override fun onSpeedUpdate(downloadBytes: Long, uploadBytes: Long, downloadSpeed: Long, uploadSpeed: Long) {
-                if (activeEngine == "OVPN") {
+                if (coreManager.activeEngine == EngineKind.OPENVPN) {
                     V2RayVpnService.updateExternalTraffic(downloadSpeed, uploadSpeed, downloadBytes, uploadBytes)
                 }
             }
@@ -385,60 +395,13 @@ fun NuvixApp(
 
     fun startVpnService(config: V2RayConfig) {
         scope.launch {
-            if (config.protocol == "OVPN") {
-                if (activeEngine == "XRAY" && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
-                    context.startService(Intent(context, V2RayVpnService::class.java).apply {
-                        action = V2RayVpnService.ACTION_DISCONNECT
-                    })
-                    var waited = 0
-                    while (V2RayVpnService.vpnState.value != VpnState.DISCONNECTED && waited < 1500) {
-                        delay(100)
-                        waited += 100
-                    }
-                } else if (activeEngine == "OVPN" && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
-                    runCatching { bongoVpn.stopVpn() }
-                    delay(500)
-                }
-                activeEngine = "OVPN"
-                V2RayVpnService.clearOvpnLogs()
-                V2RayVpnService.appendOvpnLog("Attaching profile: ${config.remark} (${config.address}:${config.port} ${config.transport})")
-                V2RayVpnService.setExternalState(VpnState.CONNECTING, "Starting OpenVPN...", config.remark)
-                try {
-                    bongoVpn.attachFromString(config.rawUri, config.ovpnUsername, config.ovpnPassword)
-                    val prepareIntent = VpnService.prepare(context)
-                    if (prepareIntent == null || bongoVpn.hasVpnPermission()) {
-                        V2RayVpnService.appendOvpnLog("Starting OpenVPN engine...")
-                        bongoVpn.startVpn()
-                    } else {
-                        V2RayVpnService.appendOvpnLog("Requesting VPN permission...")
-                        vpnPermissionLauncher.launch(prepareIntent)
-                    }
-                } catch (e: Exception) {
-                    val msg = e.message ?: "Failed to start OpenVPN"
-                    V2RayVpnService.appendOvpnLog("EXCEPTION: $msg")
-                    V2RayVpnService.setExternalState(VpnState.ERROR, msg)
-                }
-            } else {
-                if (config.xrayJson.isBlank()) {
-                    Toast.makeText(context, "Config has no valid tunnel payload", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                if (activeEngine == "OVPN" && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
-                    runCatching { bongoVpn.stopVpn() }
-                    delay(600)
-                }
-                activeEngine = "XRAY"
-                val intent = Intent(context, V2RayVpnService::class.java).apply {
-                    action = V2RayVpnService.ACTION_CONNECT
-                    putExtra(V2RayVpnService.EXTRA_XRAY_JSON, config.xrayJson)
-                    putExtra(V2RayVpnService.EXTRA_REMARK, config.remark)
-                }
-                ContextCompat.startForegroundService(context, intent)
-            }
+            coreManager.connect(
+                config = config,
+                onNeedVpnPermission = { prepIntent -> vpnPermissionLauncher.launch(prepIntent) },
+                onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+            )
         }
     }
-
-
 
     LaunchedEffect(vpnPermTrigger) {
         if (vpnPermTrigger > 0) {
@@ -453,14 +416,8 @@ fun NuvixApp(
             repo.setSelectedId(targetConfig.id)
         }
         if ((vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING) && !switchingServer) {
-            if (activeEngine == "OVPN") {
-                runCatching { bongoVpn.stopVpn() }
-                V2RayVpnService.setExternalState(VpnState.DISCONNECTED, "Disconnected")
-            } else {
-                val intent = Intent(context, V2RayVpnService::class.java).apply {
-                    action = V2RayVpnService.ACTION_DISCONNECT
-                }
-                context.startService(intent)
+            scope.launch {
+                coreManager.stopActiveEngine()
             }
         } else {
             val active = targetConfig ?: configs.find { it.id == selectedId }
@@ -671,33 +628,7 @@ fun NuvixApp(
         testingIds = testingIds + target.id
         scope.launch(Dispatchers.IO) {
             Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
-            val delayMs: Long? = if (target.protocol == "OVPN") {
-                if (target.transport.contains("TCP", true)) {
-                    withTimeoutOrNull(3000L) {
-                        try {
-                            val start = System.currentTimeMillis()
-                            Socket().use { s ->
-                                s.connect(InetSocketAddress(target.address, target.port), 2500)
-                            }
-                            (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                        } catch (_: Exception) {
-                            -1L
-                        }
-                    } ?: -1L
-                } else {
-                    null
-                }
-            } else if (target.xrayJson.isBlank()) {
-                null
-            } else {
-                withTimeoutOrNull(3000L) {
-                    try {
-                        Libv2ray.measureOutboundDelay(target.xrayJson, "https://www.gstatic.com/generate_204")
-                    } catch (_: Exception) {
-                        -1L
-                    }
-                } ?: -1L
-            }
+            val delayMs: Long? = coreManager.ping(target)
             withContext(Dispatchers.Main) {
                 val updated = configs.map { if (it.id == target.id) it.copy(latencyMs = delayMs) else it }
                 configs = updated
@@ -734,33 +665,7 @@ fun NuvixApp(
                     snapshot.map { cfg ->
                         async {
                             sem.withPermit {
-                                val delayMs: Long? = if (cfg.protocol == "OVPN") {
-                                    if (cfg.transport.contains("TCP", true)) {
-                                        withTimeoutOrNull(3000L) {
-                                            try {
-                                                val start = System.currentTimeMillis()
-                                                Socket().use { s ->
-                                                    s.connect(InetSocketAddress(cfg.address, cfg.port), 2500)
-                                                }
-                                                (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                                            } catch (_: Exception) {
-                                                -1L
-                                            }
-                                        } ?: -1L
-                                    } else {
-                                        null
-                                    }
-                                } else if (cfg.xrayJson.isBlank()) {
-                                    null
-                                } else {
-                                    withTimeoutOrNull(3000L) {
-                                        try {
-                                            Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
-                                        } catch (_: Exception) {
-                                            -1L
-                                        }
-                                    } ?: -1L
-                                }
+                                val delayMs: Long? = coreManager.ping(cfg)
                                 withContext(Dispatchers.Main) {
                                     configs = configs.map {
                                         if (it.id == cfg.id) it.copy(latencyMs = delayMs) else it
@@ -1261,7 +1166,7 @@ fun NuvixApp(
                 OutlinedTextField(
                     value = textInput,
                     onValueChange = { textInput = it },
-                    label = { Text("vless://, vmess://, trojan://, ss://, socks5://, wg://, .ovpn or JSON") },
+                    label = { Text("vless://, vmess://, trojan://, ss://, wg://, tg://proxy, rocket://, .ovpn or JSON") },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2497,6 +2402,8 @@ fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
     "OVPN" -> Color(0xFFF97316)
     "NPVT" -> Color(0xFFE11D48)
     "NPVS" -> Color(0xFF6366F1)
+    "MTPROTO" -> Color(0xFF0EA5E9)
+    "ROCKET" -> Color(0xFFEF4444)
     else -> Color(0xFF64748B)
 }
 

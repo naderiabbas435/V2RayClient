@@ -41,7 +41,7 @@ fun ConfigEditorScreen(
     var fields by remember(config.id) { mutableStateOf(V2RayConfigParser.extractEditableFields(config)) }
     var showSecret by remember { mutableStateOf(false) }
 
-    val isNpvContainer = config.protocol == "NPVT" || config.protocol == "NPVS"
+    val isNpvContainer = config.protocol == "NPVT" || config.protocol == "NPVS" || config.protocol == "ROCKET"
     val portInt = fields.port.toIntOrNull()
     val isPortValid = isNpvContainer || (portInt != null && portInt in 1..65535)
     val isAddressValid = isNpvContainer || fields.address.isNotBlank()
@@ -206,7 +206,17 @@ fun ConfigEditorScreen(
                             .height(180.dp)
                     )
                 }
-                "NPVT", "NPVS" -> {
+                "MTPROTO" -> {
+                    SecretEditorField("MTProto Secret", fields.mtprotoSecret, showSecret, { showSecret = !showSecret }) {
+                        fields = fields.copy(mtprotoSecret = it)
+                    }
+                    Text(
+                        text = "MTProto connects directly inside Telegram using tg://proxy.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    )
+                }
+                "NPVT", "NPVS", "ROCKET" -> {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
