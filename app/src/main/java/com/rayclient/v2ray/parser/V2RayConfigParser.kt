@@ -79,7 +79,7 @@ object V2RayConfigParser {
                             remotePort = parts[2].toIntOrNull() ?: remotePort
                         }
                         if (parts.size >= 4) {
-                            proto = parts[3].lowercase()
+                            proto = if (parts[3].contains("tcp", ignoreCase = true)) "tcp" else "udp"
                         }
                     }
                 }
@@ -90,7 +90,7 @@ object V2RayConfigParser {
                 }
                 "proto" -> {
                     if (parts.size >= 2) {
-                        proto = parts[1].lowercase().removeSuffix("4").removeSuffix("6")
+                        proto = if (parts[1].contains("tcp", ignoreCase = true)) "tcp" else "udp"
                     }
                 }
             }

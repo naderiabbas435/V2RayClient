@@ -230,4 +230,103 @@ object OpenVpnManager {
         _connectedSinceMs.value = 0L
         _trafficStats.value = TrafficStats()
     }
+
+    fun measurePing(ovpnText: String, fallbackHost: String, fallbackPort: Int, fallbackProto: String): Long {
+        val remotes = mutableListOf<Triple<String, Int, String>>()
+        var globalPort = fallbackPort.takeIf { it in 1..65535 } ?: 1194
+        var globalProto = if (fallbackProto.equals("TCP", ignoreCase = true)) "TCP" else "UDP"
+        for (line in ovpnText.lines()) {
+            val t = line.trim()
+            if (t.startsWith("#") || t.startsWith(";")) continue
+            val parts = t.split(Regex("\\s+"))
+            when (parts.firstOrNull()?.lowercase()) {
+                "port" -> parts.getOrNull(1)?.toIntOrNull()?.let { globalPort = it }
+                "proto" -> parts.getOrNull(1)?.let {
+                    globalProto = if (it.contains("tcp", ignoreCase = true)) "TCP" else "UDP"
+                }
+                "remote" -> {
+                    val host = parts.getOrNull(1)?.trim().orEmpty()
+                    if (host.isNotBlank()) {
+                        val pt = parts.getOrNull(2)?.toIntOrNull() ?: globalPort
+                        val pr = parts.getOrNull(3)?.let {
+                            if (it.contains("tcp", ignoreCase = true)) "TCP" else "UDP"
+                        } ?: globalProto
+                        remotes.add(Triple(host, pt, pr))
+                    }
+                }
+            }
+        }
+        if (remotes.isEmpty() && fallbackHost.isNotBlank() && fallbackHost != "openvpn") {
+            remotes.add(Triple(fallbackHost, globalPort, globalProto))
+        }
+        if (remotes.isEmpty()) return -1L
+
+        var best = -1L
+        for ((host, port, proto) in remotes.take(3)) {
+            val ms = probeEndpoint(host, port, proto)
+            if (ms > 0 && (best < 0 || ms < best)) {
+                best = ms
+            }
+        }
+        return best
+    }
+
+    private fun probeEndpoint(host: String, port: Int, proto: String): Long {
+        val addr = try {
+            java.net.InetAddress.getByName(host)
+        } catch (_: Exception) {
+            return -1L
+        }
+        if (proto == "TCP") {
+            return try {
+                val start = android.os.SystemClock.elapsedRealtime()
+                java.net.Socket().use { sock ->
+                    sock.connect(java.net.InetSocketAddress(addr, port), 2500)
+                }
+                (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+            } catch (_: Exception) {
+                -1L
+            }
+        }
+        // UDP: Send OpenVPN P_CONTROL_HARD_RESET_CLIENT_V2 (0x38 + 8B sessionId + 0x00000000 + 0x00)
+        val udpMs = try {
+            val pkt = ByteArray(14)
+            pkt[0] = 0x38.toByte()
+            val sid = ByteArray(8)
+            java.security.SecureRandom().nextBytes(sid)
+            System.arraycopy(sid, 0, pkt, 1, 8)
+            java.net.DatagramSocket().use { ds ->
+                ds.soTimeout = 1800
+                val start = android.os.SystemClock.elapsedRealtime()
+                ds.send(java.net.DatagramPacket(pkt, pkt.size, addr, port))
+                val buf = ByteArray(128)
+                ds.receive(java.net.DatagramPacket(buf, buf.size))
+                (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+            }
+        } catch (_: Exception) {
+            -1L
+        }
+        if (udpMs > 0) return udpMs
+
+        // Fallback for tls-auth/tls-crypt UDP servers that drop unauthenticated packets:
+        val tcpFallback = try {
+            val start = android.os.SystemClock.elapsedRealtime()
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress(addr, port), 1200)
+            }
+            (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+        } catch (_: Exception) {
+            -1L
+        }
+        if (tcpFallback > 0) return tcpFallback
+
+        return try {
+            val start = android.os.SystemClock.elapsedRealtime()
+            if (addr.isReachable(1200)) {
+                (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+            } else -1L
+        } catch (_: Exception) {
+            -1L
+        }
+    }
 }

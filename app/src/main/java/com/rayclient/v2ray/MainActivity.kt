@@ -615,7 +615,11 @@ fun NuvixApp(
             Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
             val delayMs = withTimeoutOrNull(3000L) {
                 try {
-                    Libv2ray.measureOutboundDelay(target.xrayJson, "https://www.gstatic.com/generate_204")
+                    if (target.protocol.equals("OPENVPN", ignoreCase = true)) {
+                        OpenVpnManager.measurePing(target.xrayJson, target.address, target.port, target.transport)
+                    } else {
+                        Libv2ray.measureOutboundDelay(target.xrayJson, "https://www.gstatic.com/generate_204")
+                    }
                 } catch (_: Exception) {
                     -1L
                 }
@@ -658,7 +662,11 @@ fun NuvixApp(
                             sem.withPermit {
                                 val delayMs = withTimeoutOrNull(3000L) {
                                     try {
-                                        Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
+                                        if (cfg.protocol.equals("OPENVPN", ignoreCase = true)) {
+                                            OpenVpnManager.measurePing(cfg.xrayJson, cfg.address, cfg.port, cfg.transport)
+                                        } else {
+                                            Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
+                                        }
                                     } catch (_: Exception) {
                                         -1L
                                     }
