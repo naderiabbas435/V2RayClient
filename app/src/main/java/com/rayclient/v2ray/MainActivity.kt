@@ -98,6 +98,8 @@ import com.rayclient.v2ray.net.ExitLocation
 import com.rayclient.v2ray.net.LeakStatus
 import com.rayclient.v2ray.net.LeakTestReport
 import com.rayclient.v2ray.net.PrivacyLeakTester
+import com.rayclient.v2ray.parser.NpvContainerParser
+import com.rayclient.v2ray.parser.NpvInspectResult
 import com.rayclient.v2ray.parser.V2RayConfigParser
 import com.rayclient.v2ray.ui.ConfigEditorScreen
 import com.rayclient.v2ray.vpn.ConnectionQuality
@@ -255,6 +257,10 @@ fun NuvixApp(
     var ovpnAuthUser by remember { mutableStateOf("") }
     var ovpnAuthPass by remember { mutableStateOf("") }
     var ovpnAuthError by remember { mutableStateOf<String?>(null) }
+    var npvPasswordBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var npvPasswordFileName by remember { mutableStateOf("") }
+    var npvPasswordInput by remember { mutableStateOf("") }
+    var npvPasswordError by remember { mutableStateOf<String?>(null) }
 
     var showAddSheet by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -366,10 +372,10 @@ fun NuvixApp(
     fun startSelectedEngine(config: V2RayConfig, overrideUser: String = "", overridePass: String = "") {
         val isOvpn = config.protocol.equals("OPENVPN", ignoreCase = true)
         when (engineMode) {
-            EngineMode.XRAY -> if (isOvpn) {
+            EngineMode.XRAY -> if (isOvpn || config.containerType.equals("NPV", ignoreCase = true)) {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to Xray. Switch to Auto to connect OpenVPN.",
+                        message = "Engine locked to Xray. Switch to Auto to connect ${if (isOvpn) "OpenVPN" else "NPV Tunnel"}.",
                         actionLabel = "Use Auto",
                         duration = SnackbarDuration.Long
                     )
@@ -385,6 +391,21 @@ fun NuvixApp(
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
                         message = "Engine locked to OpenVPN. Switch to Auto to connect ${config.protocol}.",
+                        actionLabel = "Use Auto",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        engineMode = EngineMode.AUTO
+                        repo.setEngineMode(EngineMode.AUTO)
+                        startSelectedEngine(config, overrideUser, overridePass)
+                    }
+                }
+                return
+            }
+            EngineMode.NPV -> if (!config.containerType.equals("NPV", ignoreCase = true)) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Engine locked to NPV Tunnel. Switch to Auto to connect ${config.protocol}.",
                         actionLabel = "Use Auto",
                         duration = SnackbarDuration.Long
                     )
@@ -467,6 +488,38 @@ fun NuvixApp(
         }
     }
 
+    fun importBytes(bytes: ByteArray, fileName: String = "") {
+        if (NpvContainerParser.isNpvFile(fileName, bytes)) {
+            when (val res = NpvContainerParser.inspect(bytes, fileName)) {
+                is NpvInspectResult.Open -> {
+                    val updated = configs + res.configs
+                    configs = updated
+                    repo.saveConfigs(updated)
+                    if (selectedId == null) {
+                        selectedId = res.configs.first().id
+                        repo.setSelectedId(selectedId)
+                    }
+                    Toast.makeText(context, "Imported ${res.configs.size} NPV server(s)", Toast.LENGTH_SHORT).show()
+                }
+                is NpvInspectResult.NeedsPassword -> {
+                    npvPasswordBytes = bytes
+                    npvPasswordFileName = fileName.ifBlank { "config.npvt" }
+                    npvPasswordInput = ""
+                    npvPasswordError = null
+                }
+                is NpvInspectResult.AppLocked -> {
+                    Toast.makeText(context, res.reason, Toast.LENGTH_LONG).show()
+                }
+                is NpvInspectResult.Error -> {
+                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+        val text = bytes.toString(Charsets.UTF_8)
+        importText(text, fileName)
+    }
+
     fun importText(text: String, fileName: String = "") {
         val parsed = V2RayConfigParser.parseMultiple(text, fileName)
         if (parsed.isEmpty()) {
@@ -496,10 +549,10 @@ fun NuvixApp(
     LaunchedEffect(pendingOpenUri) {
         val uri = pendingOpenUri ?: return@LaunchedEffect
         try {
-            val content = context.contentResolver.openInputStream(uri)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val bytes = context.contentResolver.openInputStream(uri)
+                ?.use { it.readBytes() } ?: ByteArray(0)
             val name = resolveDisplayName(uri)
-            importText(content, name)
+            importBytes(bytes, name)
             currentTab = NavTab.SERVERS
         } catch (e: Exception) {
             Toast.makeText(context, "Failed to open file: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -513,10 +566,10 @@ fun NuvixApp(
     ) { uri ->
         if (uri != null) {
             try {
-                val content = context.contentResolver.openInputStream(uri)
-                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                val bytes = context.contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() } ?: ByteArray(0)
                 val name = resolveDisplayName(uri)
-                importText(content, name)
+                importBytes(bytes, name)
             } catch (e: Exception) {
                 Toast.makeText(context, "Failed to read file: ${e.message}", Toast.LENGTH_SHORT).show()
             }
@@ -1003,6 +1056,60 @@ fun NuvixApp(
             },
             confirmButton = {
                 TextButton(onClick = { showOvpnLogDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    npvPasswordBytes?.let { lockedBytes ->
+        AlertDialog(
+            onDismissRequest = { npvPasswordBytes = null },
+            title = { Text("Unlock NPV File", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter the password for $npvPasswordFileName",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = npvPasswordInput,
+                        onValueChange = {
+                            npvPasswordInput = it
+                            npvPasswordError = null
+                        },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    npvPasswordError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    when (val res = NpvContainerParser.unlockWithPassword(lockedBytes, npvPasswordInput, npvPasswordFileName)) {
+                        is NpvInspectResult.Open -> {
+                            val updated = configs + res.configs
+                            configs = updated
+                            repo.saveConfigs(updated)
+                            if (selectedId == null) {
+                                selectedId = res.configs.first().id
+                                repo.setSelectedId(selectedId)
+                            }
+                            npvPasswordBytes = null
+                            Toast.makeText(context, "Unlocked & imported ${res.configs.size} NPV server(s)", Toast.LENGTH_SHORT).show()
+                        }
+                        is NpvInspectResult.Error -> npvPasswordError = res.message
+                        is NpvInspectResult.AppLocked -> npvPasswordError = res.reason
+                        is NpvInspectResult.NeedsPassword -> npvPasswordError = "Password required"
+                    }
+                }) {
+                    Text("Unlock & Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { npvPasswordBytes = null }) { Text("Cancel") }
             }
         )
     }
@@ -2429,23 +2536,27 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    EngineMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = engineMode == mode,
-                            onClick = { onEngineModeChange(mode) },
-                            label = {
-                                Text(
-                                    mode.label,
-                                    maxLines = 1,
-                                    softWrap = false
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EngineMode.entries.chunked(2).forEach { rowModes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowModes.forEach { mode ->
+                                FilterChip(
+                                    selected = engineMode == mode,
+                                    onClick = { onEngineModeChange(mode) },
+                                    label = {
+                                        Text(
+                                            mode.label,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
                                 )
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                            }
+                        }
                     }
                 }
             }

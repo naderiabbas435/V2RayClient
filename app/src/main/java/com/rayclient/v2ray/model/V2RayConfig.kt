@@ -15,7 +15,8 @@ data class V2RayConfig(
     val rawUri: String,
     val xrayJson: String,
     val latencyMs: Long? = null,
-    val subscriptionId: String? = null
+    val subscriptionId: String? = null,
+    val containerType: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -29,6 +30,7 @@ data class V2RayConfig(
         put("xrayJson", xrayJson)
         if (latencyMs != null) put("latencyMs", latencyMs)
         if (subscriptionId != null) put("subscriptionId", subscriptionId)
+        if (containerType.isNotBlank()) put("containerType", containerType)
     }
 
     companion object {
@@ -43,7 +45,8 @@ data class V2RayConfig(
             rawUri = obj.optString("rawUri", ""),
             xrayJson = obj.optString("xrayJson", "{}"),
             latencyMs = if (obj.has("latencyMs") && !obj.isNull("latencyMs")) obj.getLong("latencyMs") else null,
-            subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.getString("subscriptionId") else null
+            subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.getString("subscriptionId") else null,
+            containerType = obj.optString("containerType", "")
         )
 
         fun listToJson(list: List<V2RayConfig>): String {
@@ -116,7 +119,8 @@ enum class AccentPreset(val label: String, val primaryHex: Long, val secondaryHe
 }
 
 enum class EngineMode(val label: String, val subtitle: String) {
-    AUTO("Auto", "Smart detect & switch between Xray and OpenVPN"),
+    AUTO("Auto", "Smart detect & switch (Xray, OpenVPN, NPV Tunnel)"),
     XRAY("Xray", "Force Xray Core (VLESS, VMess, Trojan, SS, WG, SOCKS)"),
-    OPENVPN("OpenVPN", "Force official OpenVPN Core (.ovpn profiles)")
+    OPENVPN("OpenVPN", "Force official OpenVPN Core (.ovpn profiles)"),
+    NPV("NPV Tunnel", "Force NPV Tunnel (.npvt / .npvs) profiles")
 }

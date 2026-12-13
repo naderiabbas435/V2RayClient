@@ -45,6 +45,8 @@
                 <data android:scheme="content" />
                 <data android:host="*" />
                 <data android:pathPattern=".*\.ovpn" />
+                <data android:pathPattern=".*\.npvt" />
+                <data android:pathPattern=".*\.npvs" />
                 <data android:pathPattern=".*\.conf" />
                 <data android:pathPattern=".*\.txt" />
                 <data android:pathPattern=".*\.json" />
