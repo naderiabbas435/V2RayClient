@@ -9,7 +9,6 @@ import de.blinkt.openvpn.core.ConfigParser
 import de.blinkt.openvpn.core.ConnectionStatus
 import de.blinkt.openvpn.core.LogItem
 import de.blinkt.openvpn.core.OpenVPNService
-import de.blinkt.openvpn.core.OpenVPNThread
 import de.blinkt.openvpn.core.ProfileManager
 import de.blinkt.openvpn.core.VPNLaunchHelper
 import de.blinkt.openvpn.core.VpnStatus
@@ -187,13 +186,9 @@ object OpenVpnManager {
     fun stop(context: Context) {
         try {
             val intent = Intent(context, OpenVPNService::class.java).apply {
-                action = OpenVPNService.DISCONNECT_VPN
+                action = "de.blinkt.openvpn.DISCONNECT_VPN"
             }
             context.startService(intent)
-        } catch (_: Throwable) {
-        }
-        try {
-            OpenVPNThread.stop()
         } catch (_: Throwable) {
         }
         _vpnState.value = VpnState.DISCONNECTED

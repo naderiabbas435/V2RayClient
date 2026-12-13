@@ -128,8 +128,7 @@ fun ConfigEditorScreen(
                     maxLines = 22,
                     modifier = Modifier.fillMaxWidth()
                 )
-                return@Column
-            }
+            } else {
             EditorField(
                 label = "Address (IP or Domain)",
                 value = fields.address,
@@ -246,7 +245,8 @@ fun ConfigEditorScreen(
                     Text("Save Changes", fontWeight = FontWeight.Bold)
                 }
             }
-            Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(20.dp))
+            }
         }
     }
 }
