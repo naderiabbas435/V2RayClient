@@ -372,10 +372,10 @@ fun NuvixApp(
     fun startSelectedEngine(config: V2RayConfig, overrideUser: String = "", overridePass: String = "") {
         val isOvpn = config.protocol.equals("OPENVPN", ignoreCase = true)
         when (engineMode) {
-            EngineMode.XRAY -> if (isOvpn || config.containerType.equals("NPV", ignoreCase = true)) {
+            EngineMode.XRAY -> if (isOvpn) {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to Xray. Switch to Auto to connect ${if (isOvpn) "OpenVPN" else "NPV Tunnel"}.",
+                        message = "Engine locked to Xray. Switch to Auto to connect OpenVPN.",
                         actionLabel = "Use Auto",
                         duration = SnackbarDuration.Long
                     )
@@ -506,7 +506,7 @@ fun NuvixApp(
 
     fun importBytes(bytes: ByteArray, fileName: String = "") {
         if (NpvContainerParser.isNpvFile(fileName, bytes)) {
-            when (val res = NpvContainerParser.inspect(bytes, fileName)) {
+            when (val res = NpvContainerParser.inspect(context, bytes, fileName)) {
                 is NpvInspectResult.Open -> {
                     val updated = configs + res.configs
                     configs = updated
@@ -1088,7 +1088,7 @@ fun NuvixApp(
             },
             confirmButton = {
                 Button(onClick = {
-                    when (val res = NpvContainerParser.unlockWithPassword(lockedBytes, npvPasswordInput, npvPasswordFileName)) {
+                    when (val res = NpvContainerParser.unlockWithPassword(context, lockedBytes, npvPasswordInput, npvPasswordFileName)) {
                         is NpvInspectResult.Open -> {
                             val updated = configs + res.configs
                             configs = updated
