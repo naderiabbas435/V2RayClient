@@ -488,6 +488,22 @@ fun NuvixApp(
         }
     }
 
+    fun importText(text: String, fileName: String = "") {
+        val parsed = V2RayConfigParser.parseMultiple(text, fileName)
+        if (parsed.isEmpty()) {
+            Toast.makeText(context, "No valid config found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val updated = configs + parsed
+        configs = updated
+        repo.saveConfigs(updated)
+        if (selectedId == null) {
+            selectedId = parsed.first().id
+            repo.setSelectedId(selectedId)
+        }
+        Toast.makeText(context, "Imported ${parsed.size} server(s)", Toast.LENGTH_SHORT).show()
+    }
+
     fun importBytes(bytes: ByteArray, fileName: String = "") {
         if (NpvContainerParser.isNpvFile(fileName, bytes)) {
             when (val res = NpvContainerParser.inspect(bytes, fileName)) {
@@ -518,22 +534,6 @@ fun NuvixApp(
         }
         val text = bytes.toString(Charsets.UTF_8)
         importText(text, fileName)
-    }
-
-    fun importText(text: String, fileName: String = "") {
-        val parsed = V2RayConfigParser.parseMultiple(text, fileName)
-        if (parsed.isEmpty()) {
-            Toast.makeText(context, "No valid config found", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val updated = configs + parsed
-        configs = updated
-        repo.saveConfigs(updated)
-        if (selectedId == null) {
-            selectedId = parsed.first().id
-            repo.setSelectedId(selectedId)
-        }
-        Toast.makeText(context, "Imported ${parsed.size} server(s)", Toast.LENGTH_SHORT).show()
     }
 
     fun resolveDisplayName(uri: android.net.Uri): String {
