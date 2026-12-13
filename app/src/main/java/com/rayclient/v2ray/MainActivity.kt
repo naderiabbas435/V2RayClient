@@ -760,7 +760,7 @@ fun NuvixApp(
                 editingConfig = null
                 Toast.makeText(context, "Saved changes", Toast.LENGTH_SHORT).show()
                 if (selectedId == updatedCfg.id && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING)) {
-                    startVpnService(updatedCfg)
+                    startSelectedEngine(updatedCfg)
                 }
             },
             onBack = { editingConfig = null }

@@ -43,14 +43,14 @@ object V2RayConfigParser {
 
     fun isOpenVpnConfig(text: String): Boolean {
         val lower = text.lowercase()
-        val hasClientOrDev = Regex("(^|\n)\s*(client|dev\s+tun|dev\s+tap)\b").containsMatchIn(lower)
-        val hasRemoteOrInline = Regex("(^|\n)\s*(remote\s+|proto\s+|<ca>|<cert>|<key>|<tls-auth>|<tls-crypt>)").containsMatchIn(lower)
+        val hasClientOrDev = Regex("(^|\\n)\\s*(client|dev\\s+tun|dev\\s+tap)\\b").containsMatchIn(lower)
+        val hasRemoteOrInline = Regex("(^|\\n)\\s*(remote\\s+|proto\\s+|<ca>|<cert>|<key>|<tls-auth>|<tls-crypt>)").containsMatchIn(lower)
         return (hasClientOrDev && hasRemoteOrInline) ||
             (lower.contains("<ca>") && lower.contains("remote "))
     }
 
     fun needsAuthUserPass(ovpnText: String): Boolean {
-        val hasDirective = Regex("(^|\n)\s*auth-user-pass(\s|\r|\n|$)", RegexOption.IGNORE_CASE)
+        val hasDirective = Regex("(^|\\n)\\s*auth-user-pass(\\s|\\r|\\n|$)", RegexOption.IGNORE_CASE)
             .containsMatchIn(ovpnText)
         val hasInlineAuth = ovpnText.contains("<auth-user-pass>", ignoreCase = true)
         return hasDirective && !hasInlineAuth

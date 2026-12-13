@@ -73,6 +73,10 @@ object OpenVpnManager {
                     _vpnState.value = VpnState.CONNECTING
                     _statusMessage.value = "OpenVPN: Waiting for network"
                 }
+                ConnectionStatus.LEVEL_VPNPAUSED -> {
+                    _vpnState.value = VpnState.CONNECTING
+                    _statusMessage.value = "OpenVPN: Paused"
+                }
                 ConnectionStatus.LEVEL_NOTCONNECTED,
                 ConnectionStatus.UNKNOWN_LEVEL,
                 null -> {
@@ -83,6 +87,7 @@ object OpenVpnManager {
                     _connectedSinceMs.value = 0L
                     _trafficStats.value = TrafficStats()
                 }
+                else -> Unit
             }
         }
         null
@@ -108,10 +113,10 @@ object OpenVpnManager {
 
     private val byteListener = VpnStatus.ByteCountListener { inBytes, outBytes, diffInBytes, diffOutBytes ->
         _trafficStats.value = TrafficStats(
-            rxRateBytesPerSec = diffInBytes.coerceAtLeast(0L),
-            txRateBytesPerSec = diffOutBytes.coerceAtLeast(0L),
-            totalRxBytes = inBytes.coerceAtLeast(0L),
-            totalTxBytes = outBytes.coerceAtLeast(0L)
+            txBytes = outBytes.coerceAtLeast(0L),
+            rxBytes = inBytes.coerceAtLeast(0L),
+            txSpeedBps = diffOutBytes.coerceAtLeast(0L),
+            rxSpeedBps = diffInBytes.coerceAtLeast(0L)
         )
     }
 
@@ -181,7 +186,7 @@ object OpenVpnManager {
                 }
             }
 
-            ProfileManager.setTemporaryProfile(vp)
+            ProfileManager.setTemporaryProfile(context, vp)
             launchOpenVpnSafe(vp, context)
             Result.success(Unit)
         } catch (e: Exception) {
