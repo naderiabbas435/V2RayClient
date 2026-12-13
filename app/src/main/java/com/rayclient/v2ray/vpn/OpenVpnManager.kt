@@ -109,10 +109,7 @@ object OpenVpnManager {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        try {
-            OpenVPNService.setNotificationActivityClass(MainActivity::class.java)
-        } catch (_: Throwable) {
-        }
+
         if (!listenersRegistered) {
             VpnStatus.addStateListener(stateListener)
             VpnStatus.addLogListener(logListener)
@@ -162,7 +159,8 @@ object OpenVpnManager {
             if (password.isNotBlank()) vp.mPassword = password
 
             val checkRes = vp.checkProfile(context)
-            if (checkRes != de.blinkt.openvpn.R.string.no_error_found) {
+            val checkName = runCatching { context.resources.getResourceEntryName(checkRes) }.getOrDefault("")
+            if (checkName != "no_error_found" && checkRes != 0) {
                 val errText = context.getString(checkRes)
                 logs.add("Profile check: $errText")
                 if (errText.contains("user", ignoreCase = true) ||
