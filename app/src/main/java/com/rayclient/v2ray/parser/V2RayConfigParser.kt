@@ -33,7 +33,21 @@ data class EditableConfigFields(
     val socksUser: String = "",
     val wgPublicKey: String = "",
     val wgAddress: String = "10.0.0.2/32",
-    val wgMtu: String = "1420"
+    val wgMtu: String = "1420",
+    val wgDns: String = "1.1.1.1, 8.8.8.8",
+    val wgPresharedKey: String = "",
+    val wgAllowedIps: String = "0.0.0.0/0, ::/0",
+    val wgKeepalive: String = "25",
+    val wgReserved: String = "",
+    val awgJc: String = "",
+    val awgJmin: String = "",
+    val awgJmax: String = "",
+    val awgS1: String = "",
+    val awgS2: String = "",
+    val awgH1: String = "",
+    val awgH2: String = "",
+    val awgH3: String = "",
+    val awgH4: String = ""
 )
 
 object V2RayConfigParser {
@@ -140,7 +154,7 @@ object V2RayConfigParser {
             RegexOption.IGNORE_CASE
         )
         val multiUriInLineRegex = Regex(
-            "(?:vless|vmess|trojan|ss|socks5|socks|hysteria2|hy2|tuic|ssh)://[^\\s\"'<>()\\[\\]{}]+|tg:(?://)?(?:proxy|socks|webproxy)/?\\?[^\\s\"'<>()\\[\\]{}]+|(?:https?://)?(?:t\\.me|telegram\\.me|telegram\\.dog)/(?:proxy|socks|webproxy)/?\\?[^\\s\"'<>()\\[\\]{}]+",
+            "(?:vless|vmess|trojan|ss|socks5|socks|hysteria2|hy2|tuic|ssh|wireguard|wg|awg)://[^\\s\"'<>()\\[\\]{}]+|tg:(?://)?(?:proxy|socks|webproxy)/?\\?[^\\s\"'<>()\\[\\]{}]+|(?:https?://)?(?:t\\.me|telegram\\.me|telegram\\.dog)/(?:proxy|socks|webproxy)/?\\?[^\\s\"'<>()\\[\\]{}]+",
             RegexOption.IGNORE_CASE
         )
 
@@ -188,6 +202,9 @@ object V2RayConfigParser {
                 uriStr.startsWith("vmess://", ignoreCase = true) -> parseVmess(uriStr)
                 uriStr.startsWith("trojan://", ignoreCase = true) -> parseTrojan(uriStr)
                 uriStr.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(uriStr)
+                uriStr.startsWith("wireguard://", ignoreCase = true) ||
+                    uriStr.startsWith("wg://", ignoreCase = true) ||
+                    uriStr.startsWith("awg://", ignoreCase = true) -> parseWireGuardUri(uriStr)
                 uriStr.startsWith("socks5://", ignoreCase = true) ||
                     uriStr.startsWith("socks://", ignoreCase = true) -> parseSocks(uriStr)
                 uriStr.startsWith("hysteria2://", ignoreCase = true) ||
@@ -331,6 +348,40 @@ object V2RayConfigParser {
                 )
             }.getOrDefault(EditableConfigFields(protocol = "SOCKS5", remark = config.remark, address = config.address, port = config.port.toString()))
 
+            "WG", "WIREGUARD", "AWG" -> {
+                val map = mutableMapOf<String, String>()
+                config.rawUri.lines().forEach { rawLine ->
+                    val l = rawLine.trim()
+                    val eq = l.indexOf('=')
+                    if (eq > 0 && !l.startsWith("#") && !l.startsWith("[")) {
+                        map[l.substring(0, eq).trim().lowercase()] = l.substring(eq + 1).trim()
+                    }
+                }
+                EditableConfigFields(
+                    protocol = config.protocol,
+                    remark = config.remark,
+                    address = config.address,
+                    port = config.port.toString(),
+                    uuidOrPassword = map["privatekey"] ?: "",
+                    wgPublicKey = map["publickey"] ?: "",
+                    wgAddress = map["address"] ?: "10.0.0.2/32",
+                    wgMtu = map["mtu"] ?: "1420",
+                    wgDns = map["dns"] ?: "1.1.1.1, 8.8.8.8",
+                    wgPresharedKey = map["presharedkey"] ?: "",
+                    wgAllowedIps = map["allowedips"] ?: "0.0.0.0/0, ::/0",
+                    wgKeepalive = map["persistentkeepalive"] ?: "25",
+                    wgReserved = map["reserved"] ?: "",
+                    awgJc = map["jc"] ?: "",
+                    awgJmin = map["jmin"] ?: "",
+                    awgJmax = map["jmax"] ?: "",
+                    awgS1 = map["s1"] ?: "",
+                    awgS2 = map["s2"] ?: "",
+                    awgH1 = map["h1"] ?: "",
+                    awgH2 = map["h2"] ?: "",
+                    awgH3 = map["h3"] ?: "",
+                    awgH4 = map["h4"] ?: ""
+                )
+            }
             else -> EditableConfigFields(
                 protocol = config.protocol,
                 remark = config.remark,
@@ -426,6 +477,30 @@ object V2RayConfigParser {
                 "socks5://$auth${f.address.trim()}:$portNum#$encRemark"
             }
 
+            "WG", "WIREGUARD", "AWG" -> buildString {
+                appendLine("[Interface]")
+                appendLine("PrivateKey = ${f.uuidOrPassword.trim()}")
+                appendLine("Address = ${f.wgAddress.trim().ifBlank { "10.0.0.2/32" }}")
+                if (f.wgDns.isNotBlank()) appendLine("DNS = ${f.wgDns.trim()}")
+                appendLine("MTU = ${f.wgMtu.trim().ifBlank { "1420" }}")
+                if (f.awgJc.isNotBlank()) appendLine("Jc = ${f.awgJc.trim()}")
+                if (f.awgJmin.isNotBlank()) appendLine("Jmin = ${f.awgJmin.trim()}")
+                if (f.awgJmax.isNotBlank()) appendLine("Jmax = ${f.awgJmax.trim()}")
+                if (f.awgS1.isNotBlank()) appendLine("S1 = ${f.awgS1.trim()}")
+                if (f.awgS2.isNotBlank()) appendLine("S2 = ${f.awgS2.trim()}")
+                if (f.awgH1.isNotBlank()) appendLine("H1 = ${f.awgH1.trim()}")
+                if (f.awgH2.isNotBlank()) appendLine("H2 = ${f.awgH2.trim()}")
+                if (f.awgH3.isNotBlank()) appendLine("H3 = ${f.awgH3.trim()}")
+                if (f.awgH4.isNotBlank()) appendLine("H4 = ${f.awgH4.trim()}")
+                appendLine()
+                appendLine("[Peer]")
+                appendLine("PublicKey = ${f.wgPublicKey.trim()}")
+                if (f.wgPresharedKey.isNotBlank()) appendLine("PresharedKey = ${f.wgPresharedKey.trim()}")
+                appendLine("Endpoint = ${f.address.trim()}:${f.port.trim().ifBlank { "51820" }}")
+                appendLine("AllowedIPs = ${f.wgAllowedIps.trim().ifBlank { "0.0.0.0/0, ::/0" }}")
+                appendLine("PersistentKeepalive = ${f.wgKeepalive.trim().ifBlank { "25" }}")
+                if (f.wgReserved.isNotBlank()) appendLine("Reserved = ${f.wgReserved.trim()}")
+            }
             else -> ""
         }
     }
@@ -882,23 +957,35 @@ object V2RayConfigParser {
     private fun parseWireGuardConf(conf: String, defaultName: String): V2RayConfig? {
         var privateKey = ""
         var address = "10.0.0.2/32"
+        var dns = "1.1.1.1, 8.8.8.8"
         var publicKey = ""
+        var presharedKey = ""
         var endpoint = ""
+        var allowedIps = "0.0.0.0/0, ::/0"
+        var keepAlive = 25
         var mtu = 1420
+        var reservedStr = ""
+        var hasAmnezia = false
 
         conf.lines().forEach { rawLine ->
             val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("[")) return@forEach
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";") || line.startsWith("[")) return@forEach
             val idx = line.indexOf('=')
             if (idx <= 0) return@forEach
             val key = line.substring(0, idx).trim().lowercase()
             val value = line.substring(idx + 1).trim()
             when (key) {
                 "privatekey" -> privateKey = value
-                "address" -> address = value.split(",").first().trim()
+                "address" -> address = value
+                "dns" -> dns = value
                 "mtu" -> mtu = value.toIntOrNull() ?: 1420
                 "publickey" -> publicKey = value
+                "presharedkey" -> presharedKey = value
                 "endpoint" -> endpoint = value
+                "allowedips" -> allowedIps = value
+                "persistentkeepalive" -> keepAlive = value.toIntOrNull() ?: 25
+                "reserved" -> reservedStr = value
+                "jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4" -> hasAmnezia = true
             }
         }
 
@@ -908,33 +995,114 @@ object V2RayConfigParser {
         val host = endpoint.substring(0, epColon).trim('[', ']')
         val port = endpoint.substring(epColon + 1).toIntOrNull() ?: 51820
 
+        val addrArr = JSONArray().apply {
+            address.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { put(it) }
+            if (length() == 0) put("10.0.0.2/32")
+        }
+        val allowedArr = JSONArray().apply {
+            allowedIps.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { put(it) }
+            if (length() == 0) {
+                put("0.0.0.0/0")
+                put("::/0")
+            }
+        }
+
         val peer = JSONObject().apply {
             put("publicKey", publicKey)
+            if (presharedKey.isNotBlank()) put("preSharedKey", presharedKey)
             put("endpoint", "$host:$port")
-            put("allowedIPs", JSONArray().put("0.0.0.0/0").put("::/0"))
+            put("allowedIPs", allowedArr)
+            put("keepAlive", keepAlive)
+        }
+
+        val settingsObj = JSONObject().apply {
+            put("secretKey", privateKey)
+            put("address", addrArr)
+            put("peers", JSONArray().put(peer))
+            put("mtu", mtu)
+            if (reservedStr.isNotBlank()) {
+                val resInts = reservedStr.split(",").mapNotNull { it.trim().toIntOrNull() }
+                if (resInts.size == 3) {
+                    put("reserved", JSONArray(resInts))
+                }
+            }
         }
 
         val outbound = JSONObject().apply {
             put("tag", "proxy")
             put("protocol", "wireguard")
-            put("settings", JSONObject().apply {
-                put("secretKey", privateKey)
-                put("address", JSONArray().put(address))
-                put("peers", JSONArray().put(peer))
-                put("mtu", mtu)
-            })
+            put("settings", settingsObj)
         }
 
         return V2RayConfig(
             remark = defaultName,
-            protocol = "WG",
+            protocol = if (hasAmnezia) "AWG" else "WG",
             address = host,
             port = port,
-            transport = "UDP",
-            security = "NOISE",
+            transport = if (hasAmnezia) "AWG" else "UDP",
+            security = if (hasAmnezia) "AMNEZIAWG" else "WIREGUARD",
             rawUri = conf,
             xrayJson = wrapXrayConfig(outbound)
         )
+    }
+
+    private fun parseWireGuardUri(uriStr: String): V2RayConfig? {
+        val raw = uriStr.trim()
+        val normalized = when {
+            raw.startsWith("wg://", ignoreCase = true) -> "wireguard://" + raw.substring(5)
+            raw.startsWith("awg://", ignoreCase = true) -> "wireguard://" + raw.substring(6)
+            else -> raw
+        }
+        val uri = Uri.parse(normalized)
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        val port = if (uri.port > 0) uri.port else 51820
+        val privateKey = uri.userInfo?.let { URLDecoder.decode(it, "UTF-8") }?.takeIf { it.isNotBlank() }
+            ?: uri.getQueryParameter("privatekey")
+            ?: return null
+        val publicKey = uri.getQueryParameter("publickey")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val address = uri.getQueryParameter("address")?.trim()?.ifBlank { "10.0.0.2/32" } ?: "10.0.0.2/32"
+        val dns = uri.getQueryParameter("dns")?.trim()?.ifBlank { "1.1.1.1, 8.8.8.8" } ?: "1.1.1.1, 8.8.8.8"
+        val mtu = uri.getQueryParameter("mtu")?.toIntOrNull() ?: 1420
+        val presharedKey = uri.getQueryParameter("presharedkey")?.trim() ?: ""
+        val allowedIps = uri.getQueryParameter("allowedips")?.trim()?.ifBlank { "0.0.0.0/0, ::/0" } ?: "0.0.0.0/0, ::/0"
+        val keepAlive = uri.getQueryParameter("keepalive")?.toIntOrNull() ?: 25
+        val reserved = uri.getQueryParameter("reserved")?.trim() ?: ""
+        val jc = uri.getQueryParameter("jc")?.trim() ?: ""
+        val jmin = uri.getQueryParameter("jmin")?.trim() ?: ""
+        val jmax = uri.getQueryParameter("jmax")?.trim() ?: ""
+        val s1 = uri.getQueryParameter("s1")?.trim() ?: ""
+        val s2 = uri.getQueryParameter("s2")?.trim() ?: ""
+        val h1 = uri.getQueryParameter("h1")?.trim() ?: ""
+        val h2 = uri.getQueryParameter("h2")?.trim() ?: ""
+        val h3 = uri.getQueryParameter("h3")?.trim() ?: ""
+        val h4 = uri.getQueryParameter("h4")?.trim() ?: ""
+
+        val remark = decodeFragment(uri.fragment, "WG $host:$port")
+        val confText = buildString {
+            appendLine("[Interface]")
+            appendLine("PrivateKey = $privateKey")
+            appendLine("Address = $address")
+            appendLine("DNS = $dns")
+            appendLine("MTU = $mtu")
+            if (jc.isNotEmpty()) appendLine("Jc = $jc")
+            if (jmin.isNotEmpty()) appendLine("Jmin = $jmin")
+            if (jmax.isNotEmpty()) appendLine("Jmax = $jmax")
+            if (s1.isNotEmpty()) appendLine("S1 = $s1")
+            if (s2.isNotEmpty()) appendLine("S2 = $s2")
+            if (h1.isNotEmpty()) appendLine("H1 = $h1")
+            if (h2.isNotEmpty()) appendLine("H2 = $h2")
+            if (h3.isNotEmpty()) appendLine("H3 = $h3")
+            if (h4.isNotEmpty()) appendLine("H4 = $h4")
+            appendLine()
+            appendLine("[Peer]")
+            appendLine("PublicKey = $publicKey")
+            if (presharedKey.isNotEmpty()) appendLine("PresharedKey = $presharedKey")
+            appendLine("Endpoint = $host:$port")
+            appendLine("AllowedIPs = $allowedIps")
+            appendLine("PersistentKeepalive = $keepAlive")
+            if (reserved.isNotEmpty()) appendLine("Reserved = $reserved")
+        }
+        return parseWireGuardConf(confText, remark)
     }
 
     private fun buildStreamSettings(uri: Uri, network: String, security: String): JSONObject {

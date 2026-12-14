@@ -108,6 +108,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.graphics.drawable.toBitmap
 import com.rayclient.v2ray.vpn.OpenVpnManager
+import com.rayclient.v2ray.vpn.WireGuardManager
 import com.rayclient.v2ray.vpn.SingBoxConfigBuilder
 import com.rayclient.v2ray.vpn.SingBoxManager
 import com.rayclient.v2ray.vpn.TelegramProxyHelper
@@ -272,6 +273,7 @@ fun NuvixApp(
 
     var showAddSheet by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showCreateWgDialog by remember { mutableStateOf(false) }
     var showSubDialog by remember { mutableStateOf(false) }
     var editingConfig by remember { mutableStateOf<V2RayConfig?>(null) }
 
@@ -304,17 +306,34 @@ fun NuvixApp(
     val ovpnConnectedSinceMs by OpenVpnManager.connectedSinceMs.collectAsState()
     val ovpnAuthRequired by OpenVpnManager.authRequired.collectAsState()
 
+    val wgState by WireGuardManager.vpnState.collectAsState()
+    val wgStatusMsg by WireGuardManager.statusMessage.collectAsState()
+    val wgStats by WireGuardManager.trafficStats.collectAsState()
+    val wgConnectedSinceMs by WireGuardManager.connectedSinceMs.collectAsState()
+
     val isOvpnActive = ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING
+    val isWgActive = wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING
     val vpnState = when {
-        xrayState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTED -> VpnState.CONNECTED
-        xrayState == VpnState.CONNECTING || ovpnState == VpnState.CONNECTING -> VpnState.CONNECTING
-        ovpnState == VpnState.ERROR -> VpnState.ERROR
-        xrayState == VpnState.ERROR -> VpnState.ERROR
+        xrayState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTED || wgState == VpnState.CONNECTED -> VpnState.CONNECTED
+        xrayState == VpnState.CONNECTING || ovpnState == VpnState.CONNECTING || wgState == VpnState.CONNECTING -> VpnState.CONNECTING
+        ovpnState == VpnState.ERROR || wgState == VpnState.ERROR || xrayState == VpnState.ERROR -> VpnState.ERROR
         else -> VpnState.DISCONNECTED
     }
-    val statusMsg = if (isOvpnActive || ovpnState == VpnState.ERROR) ovpnStatusMsg else xrayStatusMsg
-    val trafficStats = if (isOvpnActive) ovpnStats else xrayStats
-    val connectedSinceMs = if (isOvpnActive) ovpnConnectedSinceMs else xrayConnectedSinceMs
+    val statusMsg = when {
+        isWgActive || wgState == VpnState.ERROR -> wgStatusMsg
+        isOvpnActive || ovpnState == VpnState.ERROR -> ovpnStatusMsg
+        else -> xrayStatusMsg
+    }
+    val trafficStats = when {
+        isWgActive -> wgStats
+        isOvpnActive -> ovpnStats
+        else -> xrayStats
+    }
+    val connectedSinceMs = when {
+        isWgActive -> wgConnectedSinceMs
+        isOvpnActive -> ovpnConnectedSinceMs
+        else -> xrayConnectedSinceMs
+    }
 
     LaunchedEffect(ovpnAuthRequired) {
         if (ovpnAuthRequired) {
@@ -374,6 +393,9 @@ fun NuvixApp(
         }
         if (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING) {
             OpenVpnManager.stop(context)
+        }
+        if (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING) {
+            WireGuardManager.stop(context)
         }
     }
 
@@ -449,6 +471,21 @@ fun NuvixApp(
                 }
                 return
             }
+            EngineMode.WIREGUARD -> if (!WireGuardManager.isWireGuardProtocol(config.protocol)) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Engine locked to WireGuard. Switch to Auto to connect ${config.protocol}.",
+                        actionLabel = "Use Auto",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        engineMode = EngineMode.AUTO
+                        repo.setEngineMode(EngineMode.AUTO)
+                        startSelectedEngine(config, overrideUser, overridePass)
+                    }
+                }
+                return
+            }
             EngineMode.NPV -> if (!config.containerType.equals("NPV", ignoreCase = true)) {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
@@ -467,6 +504,23 @@ fun NuvixApp(
             EngineMode.AUTO -> Unit
         }
 
+        val isWg = WireGuardManager.isWireGuardProtocol(config.protocol)
+        val useNativeWg = isWg && (engineMode == EngineMode.WIREGUARD || engineMode == EngineMode.AUTO)
+        if (useNativeWg) {
+            if (xrayState == VpnState.CONNECTED || xrayState == VpnState.CONNECTING) {
+                context.startService(Intent(context, V2RayVpnService::class.java).apply {
+                    action = V2RayVpnService.ACTION_DISCONNECT
+                })
+            }
+            if (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING) {
+                OpenVpnManager.stop(context)
+            }
+            WireGuardManager.start(context, config)
+            return
+        }
+        if (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING) {
+            WireGuardManager.stop(context)
+        }
         if (isOvpn) {
             if (xrayState == VpnState.CONNECTED || xrayState == VpnState.CONNECTING) {
                 context.startService(Intent(context, V2RayVpnService::class.java).apply {
@@ -1268,9 +1322,84 @@ fun NuvixApp(
                     showAddSheet = false
                     showAddDialog = true
                 }
+                SheetOptionRow(Icons.Rounded.Security, "Create WireGuard / AmneziaWG Tunnel") {
+                    showAddSheet = false
+                    showCreateWgDialog = true
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showCreateWgDialog) {
+        val initialKp = remember { WireGuardManager.generateKeyPair() }
+        var wgName by remember { mutableStateOf("WireGuard Tunnel") }
+        var wgPriv by remember { mutableStateOf(initialKp.first) }
+        var wgPubDisplay by remember { mutableStateOf(initialKp.second) }
+        var wgAddr by remember { mutableStateOf("10.0.0.2/32") }
+        var wgDns by remember { mutableStateOf("1.1.1.1, 8.8.8.8") }
+        var wgMtu by remember { mutableStateOf("1420") }
+        var wgPeerPub by remember { mutableStateOf("") }
+        var wgEndpoint by remember { mutableStateOf("") }
+        var wgAllowed by remember { mutableStateOf("0.0.0.0/0, ::/0") }
+        AlertDialog(
+            onDismissRequest = { showCreateWgDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("New WireGuard Tunnel", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val kp = WireGuardManager.generateKeyPair()
+                            wgPriv = kp.first
+                            wgPubDisplay = kp.second
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Regenerate KeyPair")
+                    }
+                    OutlinedTextField(value = wgName, onValueChange = { wgName = it }, label = { Text("Tunnel Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgPubDisplay, onValueChange = {}, readOnly = true, label = { Text("Your Public Key (tap to copy)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgPriv, onValueChange = { wgPriv = it }, label = { Text("Interface PrivateKey") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgAddr, onValueChange = { wgAddr = it }, label = { Text("Interface Address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgDns, onValueChange = { wgDns = it }, label = { Text("DNS") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgMtu, onValueChange = { wgMtu = it }, label = { Text("MTU") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgPeerPub, onValueChange = { wgPeerPub = it }, label = { Text("Peer PublicKey") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgEndpoint, onValueChange = { wgEndpoint = it }, label = { Text("Peer Endpoint (host:port)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = wgAllowed, onValueChange = { wgAllowed = it }, label = { Text("AllowedIPs") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val conf = buildString {
+                        appendLine("[Interface]")
+                        appendLine("PrivateKey = ${wgPriv.trim()}")
+                        appendLine("Address = ${wgAddr.trim()}")
+                        appendLine("DNS = ${wgDns.trim()}")
+                        appendLine("MTU = ${wgMtu.trim().ifBlank { "1420" }}")
+                        appendLine()
+                        appendLine("[Peer]")
+                        appendLine("PublicKey = ${wgPeerPub.trim()}")
+                        appendLine("Endpoint = ${wgEndpoint.trim()}")
+                        appendLine("AllowedIPs = ${wgAllowed.trim()}")
+                        appendLine("PersistentKeepalive = 25")
+                    }
+                    importText(conf, "${wgName.trim().ifBlank { "WireGuard" }}.conf")
+                    showCreateWgDialog = false
+                }) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateWgDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -2542,7 +2671,8 @@ fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
     "TG_SOCKS" -> Color(0xFF0EA5E9)
     "MTPROTO" -> Color(0xFF229ED9)
     "WEBPROXY" -> Color(0xFF06B6D4)
-    "WG" -> Color(0xFF10B981)
+    "WG", "WIREGUARD" -> Color(0xFF10B981)
+    "AWG" -> Color(0xFF059669)
     else -> Color(0xFF64748B)
 }
 

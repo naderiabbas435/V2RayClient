@@ -12,8 +12,8 @@ android {
         applicationId = "com.rayclient.v2ray"
         minSdk = 24
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.9.4"
+        versionCode = 17
+        versionName = "2.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -31,6 +31,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -65,5 +66,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("com.wireguard.android:tunnel:1.0.20260102")
     implementation("com.github.nizwar:openvpn_library:ccd61bc39b")
 }

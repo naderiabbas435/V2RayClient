@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.rayclient.v2ray.model.V2RayConfig
 import com.rayclient.v2ray.parser.EditableConfigFields
 import com.rayclient.v2ray.parser.V2RayConfigParser
+import com.rayclient.v2ray.vpn.WireGuardManager
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,6 +207,50 @@ fun ConfigEditorScreen(
                     EditorField("Username (optional)", fields.socksUser) { fields = fields.copy(socksUser = it) }
                     SecretEditorField("Password (optional)", fields.uuidOrPassword, showSecret, { showSecret = !showSecret }) {
                         fields = fields.copy(uuidOrPassword = it)
+                    }
+                }
+                "WG", "WIREGUARD", "AWG" -> {
+                    OutlinedButton(
+                        onClick = {
+                            val (priv, pub) = WireGuardManager.generateKeyPair()
+                            fields = fields.copy(uuidOrPassword = priv)
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("WG Public Key", pub))
+                            Toast.makeText(context, "New KeyPair generated (Public Key copied)", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Generate New WireGuard KeyPair")
+                    }
+                    SecretEditorField("Interface PrivateKey", fields.uuidOrPassword, showSecret, { showSecret = !showSecret }) {
+                        fields = fields.copy(uuidOrPassword = it)
+                    }
+                    EditorField("Interface Address (e.g. 10.0.0.2/32)", fields.wgAddress) { fields = fields.copy(wgAddress = it) }
+                    EditorField("DNS Servers", fields.wgDns) { fields = fields.copy(wgDns = it) }
+                    EditorField("MTU", fields.wgMtu, keyboardType = KeyboardType.Number) { fields = fields.copy(wgMtu = it) }
+                    EditorField("Peer PublicKey", fields.wgPublicKey) { fields = fields.copy(wgPublicKey = it) }
+                    EditorField("Peer PresharedKey (optional)", fields.wgPresharedKey) { fields = fields.copy(wgPresharedKey = it) }
+                    EditorField("AllowedIPs", fields.wgAllowedIps) { fields = fields.copy(wgAllowedIps = it) }
+                    EditorField("PersistentKeepalive", fields.wgKeepalive, keyboardType = KeyboardType.Number) { fields = fields.copy(wgKeepalive = it) }
+                    EditorField("WARP Reserved (optional, e.g. 1,2,3)", fields.wgReserved) { fields = fields.copy(wgReserved = it) }
+                    Text("AmneziaWG Obfuscation (optional)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f)) { EditorField("Jc", fields.awgJc, keyboardType = KeyboardType.Number) { fields = fields.copy(awgJc = it) } }
+                        Box(Modifier.weight(1f)) { EditorField("Jmin", fields.awgJmin, keyboardType = KeyboardType.Number) { fields = fields.copy(awgJmin = it) } }
+                        Box(Modifier.weight(1f)) { EditorField("Jmax", fields.awgJmax, keyboardType = KeyboardType.Number) { fields = fields.copy(awgJmax = it) } }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f)) { EditorField("S1", fields.awgS1, keyboardType = KeyboardType.Number) { fields = fields.copy(awgS1 = it) } }
+                        Box(Modifier.weight(1f)) { EditorField("S2", fields.awgS2, keyboardType = KeyboardType.Number) { fields = fields.copy(awgS2 = it) } }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f)) { EditorField("H1", fields.awgH1, keyboardType = KeyboardType.Number) { fields = fields.copy(awgH1 = it) } }
+                        Box(Modifier.weight(1f)) { EditorField("H2", fields.awgH2, keyboardType = KeyboardType.Number) { fields = fields.copy(awgH2 = it) } }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f)) { EditorField("H3", fields.awgH3, keyboardType = KeyboardType.Number) { fields = fields.copy(awgH3 = it) } }
+                        Box(Modifier.weight(1f)) { EditorField("H4", fields.awgH4, keyboardType = KeyboardType.Number) { fields = fields.copy(awgH4 = it) } }
                     }
                 }
             }

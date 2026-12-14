@@ -1,0 +1,300 @@
+package com.rayclient.v2ray.vpn
+
+import android.content.Context
+import android.util.Log
+import androidx.compose.runtime.mutableStateListOf
+import com.rayclient.v2ray.model.V2RayConfig
+import com.wireguard.android.backend.GoBackend
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.android.config.Config
+import com.wireguard.android.crypto.KeyPair
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+
+object WireGuardManager {
+    private const val TAG = "WireGuardManager"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _vpnState = MutableStateFlow(VpnState.DISCONNECTED)
+    val vpnState: StateFlow<VpnState> = _vpnState.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow("Disconnected")
+    val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+
+    private val _trafficStats = MutableStateFlow(TrafficStats())
+    val trafficStats: StateFlow<TrafficStats> = _trafficStats.asStateFlow()
+
+    private val _connectedSinceMs = MutableStateFlow(0L)
+    val connectedSinceMs: StateFlow<Long> = _connectedSinceMs.asStateFlow()
+
+    val logs = mutableStateListOf<String>()
+
+    private var backend: GoBackend? = null
+    private var activeTunnel: NuvixWgTunnel? = null
+    private var statsJob: Job? = null
+
+    private class NuvixWgTunnel(
+        private val tunnelName: String,
+        private val onState: (Tunnel.State) -> Unit
+    ) : Tunnel {
+        override fun getName(): String = tunnelName
+        override fun onStateChange(newState: Tunnel.State) {
+            onState(newState)
+        }
+    }
+
+    private fun ensureBackend(context: Context): GoBackend {
+        val existing = backend
+        if (existing != null) return existing
+        return GoBackend(context.applicationContext).also { backend = it }
+    }
+
+    private fun appendLog(msg: String) {
+        if (logs.size > 150) logs.removeAt(0)
+        logs.add(msg)
+    }
+
+    fun generateKeyPair(): Pair<String, String> {
+        val kp = KeyPair()
+        return kp.privateKey.toBase64() to kp.publicKey.toBase64()
+    }
+
+    fun isWireGuardProtocol(protocol: String): Boolean {
+        val p = protocol.uppercase()
+        return p == "WG" || p == "WIREGUARD" || p == "AWG"
+    }
+
+    fun buildStandardConf(config: V2RayConfig): String {
+        val raw = config.rawUri.trim()
+        if (raw.contains("[Interface]", ignoreCase = true) && raw.contains("[Peer]", ignoreCase = true)) {
+            return sanitizeConfForGoBackend(raw)
+        }
+
+        // Reconstruct .conf from xrayJson outbound if imported via wireguard:// or JSON
+        var privateKey = ""
+        var address = "10.0.0.2/32"
+        var mtu = 1420
+        var publicKey = ""
+        var endpoint = "${config.address}:${config.port}"
+        var presharedKey = ""
+        var allowedIps = "0.0.0.0/0, ::/0"
+        var keepAlive = "25"
+
+        runCatching {
+            val root = JSONObject(config.xrayJson)
+            val outbounds = root.optJSONArray("outbounds")
+            if (outbounds != null && outbounds.length() > 0) {
+                val settings = outbounds.getJSONObject(0).optJSONObject("settings")
+                if (settings != null) {
+                    privateKey = settings.optString("secretKey", "")
+                    val addrArr = settings.optJSONArray("address")
+                    if (addrArr != null && addrArr.length() > 0) {
+                        address = (0 until addrArr.length()).joinToString(", ") { addrArr.getString(it) }
+                    }
+                    mtu = settings.optInt("mtu", 1420)
+                    val peers = settings.optJSONArray("peers")
+                    if (peers != null && peers.length() > 0) {
+                        val peer = peers.getJSONObject(0)
+                        publicKey = peer.optString("publicKey", "")
+                        endpoint = peer.optString("endpoint", endpoint)
+                        presharedKey = peer.optString("preSharedKey", "")
+                        val aArr = peer.optJSONArray("allowedIPs")
+                        if (aArr != null && aArr.length() > 0) {
+                            allowedIps = (0 until aArr.length()).joinToString(", ") { aArr.getString(it) }
+                        }
+                        val ka = peer.optInt("keepAlive", 25)
+                        if (ka > 0) keepAlive = ka.toString()
+                    }
+                }
+            }
+        }
+
+        return buildString {
+            appendLine("[Interface]")
+            appendLine("PrivateKey = $privateKey")
+            appendLine("Address = $address")
+            appendLine("DNS = 1.1.1.1, 8.8.8.8")
+            appendLine("MTU = $mtu")
+            appendLine()
+            appendLine("[Peer]")
+            appendLine("PublicKey = $publicKey")
+            if (presharedKey.isNotBlank()) appendLine("PresharedKey = $presharedKey")
+            appendLine("Endpoint = $endpoint")
+            appendLine("AllowedIPs = $allowedIps")
+            appendLine("PersistentKeepalive = $keepAlive")
+        }
+    }
+
+    private fun sanitizeConfForGoBackend(rawConf: String): String {
+        val amneziaOnlyKeys = setOf(
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
+            "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
+            "reserved"
+        )
+        var hasDns = false
+        var hasAllowedIps = false
+        var hasKeepalive = false
+        val outLines = mutableListOf<String>()
+
+        for (rawLine in rawConf.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
+            if (line.startsWith("[")) {
+                outLines.add(line)
+                continue
+            }
+            val eqIdx = line.indexOf('=')
+            if (eqIdx <= 0) continue
+            val key = line.substring(0, eqIdx).trim().lowercase()
+            if (key in amneziaOnlyKeys) continue
+            if (key == "dns") hasDns = true
+            if (key == "allowedips") hasAllowedIps = true
+            if (key == "persistentkeepalive") hasKeepalive = true
+            outLines.add(line)
+        }
+
+        // Ensure sensible defaults like official WireGuard / WG Tunnel
+        val finalLines = mutableListOf<String>()
+        var inInterface = false
+        var inPeer = false
+        for (l in outLines) {
+            if (l.equals("[Interface]", ignoreCase = true)) {
+                inInterface = true
+                inPeer = false
+                finalLines.add(l)
+                if (!hasDns) finalLines.add("DNS = 1.1.1.1, 8.8.8.8")
+                continue
+            }
+            if (l.equals("[Peer]", ignoreCase = true)) {
+                inInterface = false
+                inPeer = true
+                finalLines.add(l)
+                if (!hasAllowedIps) finalLines.add("AllowedIPs = 0.0.0.0/0, ::/0")
+                if (!hasKeepalive) finalLines.add("PersistentKeepalive = 25")
+                continue
+            }
+            if (inInterface || inPeer) {
+                finalLines.add(l)
+            }
+        }
+        return finalLines.joinToString("\n")
+    }
+
+    fun start(context: Context, config: V2RayConfig) {
+        _vpnState.value = VpnState.CONNECTING
+        _statusMessage.value = "Connecting (WireGuard)..."
+        _connectedSinceMs.value = 0L
+        _trafficStats.value = TrafficStats()
+        appendLog("Starting WireGuard tunnel: ${config.remark} (${config.address}:${config.port})")
+
+        scope.launch {
+            try {
+                val gb = ensureBackend(context)
+                activeTunnel?.let { prev ->
+                    runCatching { gb.setState(prev, Tunnel.State.DOWN, null) }
+                }
+
+                val confText = buildStandardConf(config)
+                val wgConfig = Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
+                val safeName = config.remark
+                    .replace(Regex("[^A-Za-z0-9_=+.-]"), "_")
+                    .take(15)
+                    .ifBlank { "nuvix_wg" }
+
+                val tunnel = NuvixWgTunnel(safeName) { st ->
+                    when (st) {
+                        Tunnel.State.UP -> {
+                            _vpnState.value = VpnState.CONNECTED
+                            _statusMessage.value = "Connected (WireGuard)"
+                            if (_connectedSinceMs.value == 0L) {
+                                _connectedSinceMs.value = System.currentTimeMillis()
+                            }
+                        }
+                        Tunnel.State.DOWN -> {
+                            _vpnState.value = VpnState.DISCONNECTED
+                            _statusMessage.value = "Disconnected"
+                            _connectedSinceMs.value = 0L
+                        }
+                        Tunnel.State.TOGGLE -> Unit
+                    }
+                }
+                activeTunnel = tunnel
+
+                val newState = gb.setState(tunnel, Tunnel.State.UP, wgConfig)
+                if (newState == Tunnel.State.UP) {
+                    _vpnState.value = VpnState.CONNECTED
+                    _statusMessage.value = "Connected (WireGuard)"
+                    if (_connectedSinceMs.value == 0L) {
+                        _connectedSinceMs.value = System.currentTimeMillis()
+                    }
+                    appendLog("WireGuard GoBackend UP (${gb.version})")
+                    startStatsLoop(gb, tunnel)
+                } else {
+                    _vpnState.value = VpnState.ERROR
+                    _statusMessage.value = "WireGuard failed to start"
+                    appendLog("WireGuard returned state: $newState")
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "WireGuard start failed", e)
+                _vpnState.value = VpnState.ERROR
+                _statusMessage.value = e.message ?: "WireGuard error"
+                _connectedSinceMs.value = 0L
+                appendLog("WireGuard error: ${e.message}")
+            }
+        }
+    }
+
+    private fun startStatsLoop(gb: GoBackend, tunnel: NuvixWgTunnel) {
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            var lastRx = 0L
+            var lastTx = 0L
+            while (isActive && _vpnState.value == VpnState.CONNECTED) {
+                runCatching {
+                    val s = gb.getStatistics(tunnel)
+                    val rx = s.totalRx()
+                    val tx = s.totalTx()
+                    val rxSpd = if (lastRx > 0L && rx >= lastRx) rx - lastRx else 0L
+                    val txSpd = if (lastTx > 0L && tx >= lastTx) tx - lastTx else 0L
+                    lastRx = rx
+                    lastTx = tx
+                    _trafficStats.value = TrafficStats(
+                        txBytes = tx,
+                        rxBytes = rx,
+                        txSpeedBps = txSpd,
+                        rxSpeedBps = rxSpd
+                    )
+                }
+                delay(1000)
+            }
+        }
+    }
+
+    fun stop(context: Context) {
+        statsJob?.cancel()
+        statsJob = null
+        scope.launch {
+            runCatching {
+                val gb = ensureBackend(context)
+                activeTunnel?.let { gb.setState(it, Tunnel.State.DOWN, null) }
+            }
+            activeTunnel = null
+            _vpnState.value = VpnState.DISCONNECTED
+            _statusMessage.value = "Disconnected"
+            _connectedSinceMs.value = 0L
+            _trafficStats.value = TrafficStats()
+            appendLog("WireGuard tunnel stopped")
+        }
+    }
+}

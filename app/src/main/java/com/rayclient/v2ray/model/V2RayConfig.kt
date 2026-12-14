@@ -119,9 +119,10 @@ enum class AccentPreset(val label: String, val primaryHex: Long, val secondaryHe
 }
 
 enum class EngineMode(val label: String, val subtitle: String) {
-    AUTO("Auto", "Smart detect (Xray, sing-box, OpenVPN, NPV)"),
+    AUTO("Auto", "Smart detect (Xray, sing-box, WireGuard, OpenVPN, NPV)"),
     XRAY("Xray", "Force Xray Core (VLESS, VMess, Trojan, SS, WG, SOCKS)"),
     SINGBOX("sing-box", "Force sing-box Core (Hysteria2, TUIC, Reality, VLESS, VMess, Trojan, SS, WG)"),
+    WIREGUARD("WireGuard", "Force official WireGuard Core (.conf, wireguard://, wg://, awg://)"),
     OPENVPN("OpenVPN", "Force official OpenVPN Core (.ovpn profiles)"),
     NPV("NPV Tunnel", "Force NPV Tunnel (.npvt / .npvs) profiles"),
     TELEGRAM("Telegram", "Open MTProto & SOCKS5 proxies directly in Telegram")
