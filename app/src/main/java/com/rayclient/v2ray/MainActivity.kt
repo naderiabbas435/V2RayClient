@@ -104,6 +104,8 @@ import com.rayclient.v2ray.parser.V2RayConfigParser
 import com.rayclient.v2ray.ui.ConfigEditorScreen
 import com.rayclient.v2ray.vpn.ConnectionQuality
 import com.rayclient.v2ray.vpn.OpenVpnManager
+import com.rayclient.v2ray.vpn.SingBoxConfigBuilder
+import com.rayclient.v2ray.vpn.SingBoxManager
 import com.rayclient.v2ray.vpn.TrafficStats
 import com.rayclient.v2ray.vpn.V2RayVpnService
 import com.rayclient.v2ray.vpn.VpnState
@@ -253,6 +255,7 @@ fun NuvixApp(
     var selectedId by remember { mutableStateOf(repo.getSelectedId() ?: configs.firstOrNull()?.id) }
     var engineMode by remember { mutableStateOf(repo.getEngineMode()) }
     var showOvpnLogDialog by remember { mutableStateOf(false) }
+    var showSingBoxLogDialog by remember { mutableStateOf(false) }
     var ovpnAuthTarget by remember { mutableStateOf<V2RayConfig?>(null) }
     var ovpnAuthUser by remember { mutableStateOf("") }
     var ovpnAuthPass by remember { mutableStateOf("") }
@@ -371,11 +374,27 @@ fun NuvixApp(
 
     fun startSelectedEngine(config: V2RayConfig, overrideUser: String = "", overridePass: String = "") {
         val isOvpn = config.protocol.equals("OPENVPN", ignoreCase = true)
+        val isSingBoxNative = SingBoxConfigBuilder.isSingBoxNativeProtocol(config.protocol)
         when (engineMode) {
-            EngineMode.XRAY -> if (isOvpn) {
+            EngineMode.XRAY -> if (isOvpn || isSingBoxNative) {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to Xray. Switch to Auto to connect OpenVPN.",
+                        message = "Engine locked to Xray. Switch to Auto to connect ${config.protocol}.",
+                        actionLabel = "Use Auto",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        engineMode = EngineMode.AUTO
+                        repo.setEngineMode(EngineMode.AUTO)
+                        startSelectedEngine(config, overrideUser, overridePass)
+                    }
+                }
+                return
+            }
+            EngineMode.SINGBOX -> if (isOvpn) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Engine locked to sing-box. Switch to Auto to connect OpenVPN.",
                         actionLabel = "Use Auto",
                         duration = SnackbarDuration.Long
                     )
@@ -444,10 +463,22 @@ fun NuvixApp(
             if (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING) {
                 OpenVpnManager.stop(context)
             }
+            val useSingBox = (engineMode == EngineMode.SINGBOX) || isSingBoxNative
+            val payload = if (useSingBox) {
+                try {
+                    SingBoxConfigBuilder.build(config)
+                } catch (e: Exception) {
+                    Toast.makeText(context, e.message ?: "Failed to build sing-box config", Toast.LENGTH_LONG).show()
+                    return
+                }
+            } else {
+                config.xrayJson
+            }
             val intent = Intent(context, V2RayVpnService::class.java).apply {
                 action = V2RayVpnService.ACTION_CONNECT
-                putExtra(V2RayVpnService.EXTRA_XRAY_JSON, config.xrayJson)
+                putExtra(V2RayVpnService.EXTRA_XRAY_JSON, payload)
                 putExtra(V2RayVpnService.EXTRA_REMARK, config.remark)
+                putExtra(V2RayVpnService.EXTRA_ENGINE, if (useSingBox) "singbox" else "xray")
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -670,6 +701,8 @@ fun NuvixApp(
                 try {
                     if (target.protocol.equals("OPENVPN", ignoreCase = true)) {
                         OpenVpnManager.measurePing(target.xrayJson, target.address, target.port, target.transport)
+                    } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(target.protocol)) {
+                        SingBoxManager.measurePing(context, target)
                     } else {
                         Libv2ray.measureOutboundDelay(target.xrayJson, "https://www.gstatic.com/generate_204")
                     }
@@ -717,6 +750,8 @@ fun NuvixApp(
                                     try {
                                         if (cfg.protocol.equals("OPENVPN", ignoreCase = true)) {
                                             OpenVpnManager.measurePing(cfg.xrayJson, cfg.address, cfg.port, cfg.transport)
+                                        } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(cfg.protocol)) {
+                                            SingBoxManager.measurePing(context, cfg)
                                         } else {
                                             Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
                                         }
@@ -909,6 +944,7 @@ fun NuvixApp(
                     vpnState = vpnState,
                     engineMode = engineMode,
                     onOpenOvpnLog = { showOvpnLogDialog = true },
+                    onOpenSingBoxLog = { showSingBoxLogDialog = true },
                     statusMsg = statusMsg,
                     activeConfig = activeConfig,
                     exitLocation = exitLocation,
@@ -1033,6 +1069,31 @@ fun NuvixApp(
             },
             dismissButton = {
                 TextButton(onClick = { ovpnAuthTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showSingBoxLogDialog) {
+        val sbLogs by SingBoxManager.logs.collectAsState()
+        AlertDialog(
+            onDismissRequest = { showSingBoxLogDialog = false },
+            title = { Text("sing-box Log", fontWeight = FontWeight.Bold) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = if (sbLogs.isEmpty()) "No sing-box logs yet." else sbLogs.joinToString("\n"),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSingBoxLogDialog = false }) { Text("Close") }
             }
         )
     }
@@ -1295,6 +1356,7 @@ fun DashboardScreen(
     vpnState: VpnState,
     engineMode: EngineMode,
     onOpenOvpnLog: () -> Unit,
+    onOpenSingBoxLog: () -> Unit,
     statusMsg: String,
     activeConfig: V2RayConfig?,
     exitLocation: ExitLocation?,

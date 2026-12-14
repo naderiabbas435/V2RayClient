@@ -59,6 +59,7 @@ class V2RayVpnService : VpnService() {
     private var statsJob: Job? = null
     private var qualityJob: Job? = null
     private var activeXrayJson: String = ""
+    private var activeEngine: String = "xray"
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -69,40 +70,46 @@ class V2RayVpnService : VpnService() {
             ACTION_CONNECT -> {
                 val xrayJson = intent.getStringExtra(EXTRA_XRAY_JSON) ?: return START_NOT_STICKY
                 val remark = intent.getStringExtra(EXTRA_REMARK) ?: "Nuvix Server"
+                val engine = intent.getStringExtra(EXTRA_ENGINE) ?: "xray"
                 activeXrayJson = xrayJson
+                activeEngine = engine
                 _activeServerName.value = remark
                 startForegroundNotification("Connecting to $remark...")
                 NuvixWidgetProvider.updateAllWidgets(this)
                 serviceScope.launch {
-                    startVpn(xrayJson, remark)
+                    startVpn(xrayJson, remark, engine)
                 }
             }
         }
         return START_STICKY
     }
 
-    private fun startVpn(xrayJson: String, remark: String) {
+    private fun startVpn(configPayload: String, remark: String, engine: String = "xray") {
         try {
             _vpnState.value = VpnState.CONNECTING
-            _statusMessage.value = "Starting Xray core..."
+            _statusMessage.value = if (engine == "singbox") "Starting sing-box core..." else "Starting Xray core..."
             _connectedSinceMs.value = 0L
             _connectionQuality.value = ConnectionQuality.IDLE
             _liveLatencyMs.value = null
             NuvixWidgetProvider.updateAllWidgets(this)
 
-            Libv2ray.initCoreEnv(filesDir.absolutePath, "")
-            val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
-                override fun startup(): Long = 0
-                override fun shutdown(): Long = 0
-                override fun onEmitStatus(status: Long, msg: String?): Long {
-                    if (!msg.isNullOrBlank()) {
-                        _statusMessage.value = msg
+            if (engine == "singbox") {
+                SingBoxManager.startProcess(this, configPayload, V2RayConfigParser.SOCKS_PORT)
+            } else {
+                Libv2ray.initCoreEnv(filesDir.absolutePath, "")
+                val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
+                    override fun startup(): Long = 0
+                    override fun shutdown(): Long = 0
+                    override fun onEmitStatus(status: Long, msg: String?): Long {
+                        if (!msg.isNullOrBlank()) {
+                            _statusMessage.value = msg
+                        }
+                        return 0
                     }
-                    return 0
-                }
-            })
-            coreController = controller
-            controller.startLoop(xrayJson, 0)
+                })
+                coreController = controller
+                controller.startLoop(configPayload, 0)
+            }
 
             val builder = Builder()
                 .setSession(remark)
@@ -203,7 +210,11 @@ class V2RayVpnService : VpnService() {
             var failCount = 0
             while (isActive && _vpnState.value == VpnState.CONNECTED) {
                 val delayMs = try {
-                    coreController?.measureDelay("https://www.gstatic.com/generate_204") ?: -1L
+                    if (activeEngine == "singbox") {
+                        SingBoxManager.measureLiveDelay(V2RayConfigParser.SOCKS_PORT)
+                    } else {
+                        coreController?.measureDelay("https://www.gstatic.com/generate_204") ?: -1L
+                    }
                 } catch (_: Exception) {
                     -1L
                 }
@@ -256,6 +267,11 @@ class V2RayVpnService : VpnService() {
         try {
             coreController?.stopLoop()
             coreController = null
+        } catch (_: Exception) {
+        }
+
+        try {
+            SingBoxManager.stopProcess()
         } catch (_: Exception) {
         }
 
@@ -338,6 +354,7 @@ class V2RayVpnService : VpnService() {
         const val ACTION_DISCONNECT = "com.rayclient.v2ray.DISCONNECT"
         const val EXTRA_XRAY_JSON = "extra_xray_json"
         const val EXTRA_REMARK = "extra_remark"
+        const val EXTRA_ENGINE = "extra_engine"
 
         private const val CHANNEL_ID = "nuvix_vpn_channel"
         private const val NOTIFICATION_ID = 1001

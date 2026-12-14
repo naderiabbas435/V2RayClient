@@ -145,6 +145,10 @@ object V2RayConfigParser {
                 uriStr.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(uriStr)
                 uriStr.startsWith("socks5://", ignoreCase = true) ||
                     uriStr.startsWith("socks://", ignoreCase = true) -> parseSocks(uriStr)
+                uriStr.startsWith("hysteria2://", ignoreCase = true) ||
+                    uriStr.startsWith("hy2://", ignoreCase = true) -> parseHysteria2(uriStr)
+                uriStr.startsWith("tuic://", ignoreCase = true) -> parseTuic(uriStr)
+                uriStr.startsWith("ssh://", ignoreCase = true) -> parseSsh(uriStr)
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
                 isOpenVpnConfig(uriStr) -> parseOpenVpn(uriStr, "OpenVPN")
@@ -373,6 +377,22 @@ object V2RayConfigParser {
             val obj = JSONObject(jsonStr)
             val outbounds = obj.optJSONArray("outbounds")
             val firstOutbound = outbounds?.optJSONObject(0)
+            val isSingBoxJson = firstOutbound != null && firstOutbound.has("type") && !firstOutbound.has("protocol")
+            if (isSingBoxJson) {
+                val sbType = firstOutbound!!.optString("type", "sing-box").uppercase()
+                val server = firstOutbound.optString("server", "custom")
+                val port = firstOutbound.optInt("server_port", 443)
+                return V2RayConfig(
+                    remark = obj.optString("remark", "sing-box ($sbType)"),
+                    protocol = if (sbType in setOf("HYSTERIA2", "TUIC", "SSH", "VLESS", "VMESS", "TROJAN", "SHADOWSOCKS", "WIREGUARD", "SOCKS")) sbType else "SINGBOX",
+                    address = server,
+                    port = port,
+                    transport = "sing-box JSON",
+                    security = if (firstOutbound.optJSONObject("tls")?.optBoolean("enabled") == true) "tls" else "",
+                    rawUri = jsonStr,
+                    xrayJson = obj.toString(2)
+                )
+            }
             val protocol = firstOutbound?.optString("protocol", "CUSTOM")?.uppercase() ?: "CUSTOM"
             if (!obj.has("inbounds")) {
                 obj.put("inbounds", defaultInbounds())
@@ -390,6 +410,62 @@ object V2RayConfigParser {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun parseHysteria2(uriStr: String): V2RayConfig {
+        val normalized = if (uriStr.startsWith("hy2://", ignoreCase = true)) {
+            "hysteria2://" + uriStr.substring(6)
+        } else uriStr
+        val uri = Uri.parse(normalized)
+        val host = uri.host ?: throw IllegalArgumentException("Missing host")
+        val port = if (uri.port > 0) uri.port else 443
+        val remark = decodeFragment(uri.fragment, "$host:$port")
+        val obfs = uri.getQueryParameter("obfs") ?: ""
+        return V2RayConfig(
+            remark = remark,
+            protocol = "HYSTERIA2",
+            address = host,
+            port = port,
+            transport = if (obfs.isNotBlank()) "quic ($obfs)" else "quic",
+            security = "tls",
+            rawUri = uriStr,
+            xrayJson = "{}"
+        )
+    }
+
+    private fun parseTuic(uriStr: String): V2RayConfig {
+        val uri = Uri.parse(uriStr)
+        val host = uri.host ?: throw IllegalArgumentException("Missing host")
+        val port = if (uri.port > 0) uri.port else 443
+        val remark = decodeFragment(uri.fragment, "$host:$port")
+        val cc = uri.getQueryParameter("congestion_control") ?: "bbr"
+        return V2RayConfig(
+            remark = remark,
+            protocol = "TUIC",
+            address = host,
+            port = port,
+            transport = "quic ($cc)",
+            security = "tls",
+            rawUri = uriStr,
+            xrayJson = "{}"
+        )
+    }
+
+    private fun parseSsh(uriStr: String): V2RayConfig {
+        val uri = Uri.parse(uriStr)
+        val host = uri.host ?: throw IllegalArgumentException("Missing host")
+        val port = if (uri.port > 0) uri.port else 22
+        val remark = decodeFragment(uri.fragment, "$host:$port")
+        return V2RayConfig(
+            remark = remark,
+            protocol = "SSH",
+            address = host,
+            port = port,
+            transport = "ssh",
+            security = "ssh",
+            rawUri = uriStr,
+            xrayJson = "{}"
+        )
     }
 
     private fun parseVless(uriStr: String): V2RayConfig {
