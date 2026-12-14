@@ -23,27 +23,48 @@ object TelegramProxyHelper {
     fun isTelegramProxyLink(text: String): Boolean {
         val t = text.trim().lowercase()
         return t.startsWith("tg://proxy") ||
+            t.startsWith("tg:proxy") ||
             t.startsWith("tg://socks") ||
+            t.startsWith("tg:socks") ||
+            t.startsWith("tg://webproxy") ||
+            t.startsWith("tg:webproxy") ||
             t.contains("t.me/proxy") ||
             t.contains("t.me/socks") ||
+            t.contains("t.me/webproxy") ||
             t.contains("telegram.me/proxy") ||
-            t.contains("telegram.me/socks")
+            t.contains("telegram.me/socks") ||
+            t.contains("telegram.me/webproxy") ||
+            t.contains("telegram.dog/proxy") ||
+            t.contains("telegram.dog/socks") ||
+            t.contains("telegram.dog/webproxy")
     }
 
     fun isTelegramProxy(config: V2RayConfig): Boolean {
         val p = config.protocol.uppercase()
-        return p == "MTPROTO" || p == "TG_SOCKS" ||
+        return p == "MTPROTO" || p == "TG_SOCKS" || p == "WEBPROXY" ||
             ((p == "SOCKS" || p == "SOCKS5") && config.containerType.equals("TELEGRAM", ignoreCase = true))
     }
 
     fun isTelegramCapable(config: V2RayConfig): Boolean {
         val p = config.protocol.uppercase()
-        return p == "MTPROTO" || p == "TG_SOCKS" || p == "SOCKS" || p == "SOCKS5"
+        return p == "MTPROTO" || p == "TG_SOCKS" || p == "WEBPROXY" || p == "SOCKS" || p == "SOCKS5"
     }
 
     fun buildTelegramUri(config: V2RayConfig): String {
         val raw = config.rawUri.trim()
         val p = config.protocol.uppercase()
+        if (p == "WEBPROXY") {
+            val uri = runCatching { Uri.parse(raw) }.getOrNull()
+            val server = uri?.getQueryParameter("server")?.takeIf { it.isNotBlank() } ?: config.address
+            val portParam = uri?.getQueryParameter("port")?.toIntOrNull()
+            val secret = uri?.getQueryParameter("secret") ?: ""
+            return buildString {
+                append("tg://webproxy?server=${enc(server)}")
+                if (portParam != null) append("&port=$portParam")
+                else if (config.port > 0 && config.port != 443) append("&port=${config.port}")
+                if (secret.isNotBlank()) append("&secret=${enc(secret)}")
+            }
+        }
         if (p == "MTPROTO") {
             val uri = runCatching { Uri.parse(raw) }.getOrNull()
             val server = uri?.getQueryParameter("server")?.takeIf { it.isNotBlank() } ?: config.address

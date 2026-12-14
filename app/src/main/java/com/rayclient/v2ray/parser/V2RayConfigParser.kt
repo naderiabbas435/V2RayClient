@@ -140,7 +140,7 @@ object V2RayConfigParser {
             RegexOption.IGNORE_CASE
         )
         val multiUriInLineRegex = Regex(
-            "(?:vless|vmess|trojan|ss|socks5|socks|hysteria2|hy2|tuic|ssh)://[^\\s\"'<>()\\[\\]{}]+|tg://(?:proxy|socks)/?\\?[^\\s\"'<>()\\[\\]{}]+|(?:https?://)?(?:t|telegram)\\.me/(?:proxy|socks)/?\\?[^\\s\"'<>()\\[\\]{}]+",
+            "(?:vless|vmess|trojan|ss|socks5|socks|hysteria2|hy2|tuic|ssh)://[^\\s\"'<>()\\[\\]{}]+|tg:(?://)?(?:proxy|socks|webproxy)/?\\?[^\\s\"'<>()\\[\\]{}]+|(?:https?://)?(?:t\\.me|telegram\\.me|telegram\\.dog)/(?:proxy|socks|webproxy)/?\\?[^\\s\"'<>()\\[\\]{}]+",
             RegexOption.IGNORE_CASE
         )
 
@@ -149,10 +149,15 @@ object V2RayConfigParser {
 
         fun addParsed(rawCandidate: String) {
             val cleaned = rawCandidate.trim().trimEnd('.', ',', ';', '!', '?', '،', '؛', '؟', ')', ']', '}')
-            val normalized = if (
+            val normalized = when {
                 cleaned.startsWith("t.me/", ignoreCase = true) ||
-                cleaned.startsWith("telegram.me/", ignoreCase = true)
-            ) "https://$cleaned" else cleaned
+                    cleaned.startsWith("telegram.me/", ignoreCase = true) ||
+                    cleaned.startsWith("telegram.dog/", ignoreCase = true) -> "https://$cleaned"
+                cleaned.startsWith("tg:proxy", ignoreCase = true) -> "tg://" + cleaned.substring(3)
+                cleaned.startsWith("tg:socks", ignoreCase = true) -> "tg://" + cleaned.substring(3)
+                cleaned.startsWith("tg:webproxy", ignoreCase = true) -> "tg://" + cleaned.substring(3)
+                else -> cleaned
+            }
             val cfg = parseSingleUri(normalized) ?: return
             val key = "${cfg.protocol}|${cfg.address.lowercase()}|${cfg.port}|${cfg.rawUri}"
             if (seenRaw.add(key)) {
@@ -189,12 +194,21 @@ object V2RayConfigParser {
                     uriStr.startsWith("hy2://", ignoreCase = true) -> parseHysteria2(uriStr)
                 uriStr.startsWith("tuic://", ignoreCase = true) -> parseTuic(uriStr)
                 uriStr.startsWith("ssh://", ignoreCase = true) -> parseSsh(uriStr)
+                uriStr.startsWith("tg://webproxy", ignoreCase = true) ||
+                    uriStr.startsWith("tg:webproxy", ignoreCase = true) ||
+                    uriStr.contains("t.me/webproxy", ignoreCase = true) ||
+                    uriStr.contains("telegram.me/webproxy", ignoreCase = true) ||
+                    uriStr.contains("telegram.dog/webproxy", ignoreCase = true) -> parseWebProxy(uriStr)
                 uriStr.startsWith("tg://proxy", ignoreCase = true) ||
+                    uriStr.startsWith("tg:proxy", ignoreCase = true) ||
                     uriStr.contains("t.me/proxy", ignoreCase = true) ||
-                    uriStr.contains("telegram.me/proxy", ignoreCase = true) -> parseMtproto(uriStr)
+                    uriStr.contains("telegram.me/proxy", ignoreCase = true) ||
+                    uriStr.contains("telegram.dog/proxy", ignoreCase = true) -> parseMtproto(uriStr)
                 uriStr.startsWith("tg://socks", ignoreCase = true) ||
+                    uriStr.startsWith("tg:socks", ignoreCase = true) ||
                     uriStr.contains("t.me/socks", ignoreCase = true) ||
-                    uriStr.contains("telegram.me/socks", ignoreCase = true) -> parseTgSocks(uriStr)
+                    uriStr.contains("telegram.me/socks", ignoreCase = true) ||
+                    uriStr.contains("telegram.dog/socks", ignoreCase = true) -> parseTgSocks(uriStr)
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
                 isOpenVpnConfig(uriStr) -> parseOpenVpn(uriStr, "OpenVPN")
@@ -494,6 +508,46 @@ object V2RayConfigParser {
             security = "tls",
             rawUri = uriStr,
             xrayJson = "{}"
+        )
+    }
+
+    private fun parseWebProxy(uriStr: String): V2RayConfig {
+        val normalized = if (uriStr.trim().startsWith("tg:webproxy", ignoreCase = true)) {
+            "tg://" + uriStr.trim().substring(3)
+        } else {
+            uriStr.trim()
+        }
+        val uri = Uri.parse(normalized)
+        val rawServer = uri.getQueryParameter("server")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: uri.getQueryParameter("host")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("Missing server")
+        val hostAndPort = rawServer.substringBefore("/")
+        val cleanHost = if (hostAndPort.contains(":") && !hostAndPort.startsWith("[")) {
+            hostAndPort.substringBefore(":")
+        } else {
+            hostAndPort
+        }
+        val embeddedPort = if (hostAndPort.contains(":") && !hostAndPort.startsWith("[")) {
+            hostAndPort.substringAfter(":").toIntOrNull()
+        } else null
+        val port = uri.getQueryParameter("port")?.toIntOrNull() ?: embeddedPort ?: 443
+        val secret = uri.getQueryParameter("secret")?.trim() ?: ""
+        val remark = decodeFragment(uri.fragment, "WebProxy $cleanHost")
+        val rawTgUri = buildString {
+            append("tg://webproxy?server=${encParam(rawServer)}")
+            if (port != 443) append("&port=$port")
+            if (secret.isNotEmpty()) append("&secret=${encParam(secret)}")
+        }
+        return V2RayConfig(
+            remark = remark,
+            protocol = "WEBPROXY",
+            address = cleanHost,
+            port = port,
+            transport = "webproxy",
+            security = "https",
+            rawUri = rawTgUri,
+            xrayJson = "{}",
+            containerType = "TELEGRAM"
         )
     }
 

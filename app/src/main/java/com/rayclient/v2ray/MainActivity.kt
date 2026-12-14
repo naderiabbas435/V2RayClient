@@ -2539,6 +2539,9 @@ fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
     "TROJAN" -> Color(0xFFEC4899)
     "SS" -> Color(0xFFF59E0B)
     "SOCKS5" -> Color(0xFF14B8A6)
+    "TG_SOCKS" -> Color(0xFF0EA5E9)
+    "MTPROTO" -> Color(0xFF229ED9)
+    "WEBPROXY" -> Color(0xFF06B6D4)
     "WG" -> Color(0xFF10B981)
     else -> Color(0xFF64748B)
 }
