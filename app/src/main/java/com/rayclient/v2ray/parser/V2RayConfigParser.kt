@@ -130,8 +130,13 @@ object V2RayConfigParser {
         if (trimmed.contains("[Interface]") && trimmed.contains("[Peer]")) {
             return listOfNotNull(parseWireGuardConf(trimmed, fileName.ifBlank { "WireGuard" }))
         }
-        val schemeStartRegex = Regex(
-            "^(?:vless|vmess|trojan|ss|socks5|socks|hysteria2|hy2|tuic|ssh)://|^tg://(?:proxy|socks)|^(?:https?://)?(?:t|telegram)\\.me/(?:proxy|socks)",
+        val sanitizedInput = trimmed
+            .replace("&amp;", "&", ignoreCase = true)
+            .replace("\u00A0", " ")
+            .replace(Regex("[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]"), "")
+
+        val vpnLineStartRegex = Regex(
+            "^(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic|ssh)://",
             RegexOption.IGNORE_CASE
         )
         val multiUriInLineRegex = Regex(
@@ -145,7 +150,8 @@ object V2RayConfigParser {
         fun addParsed(rawCandidate: String) {
             val cleaned = rawCandidate.trim().trimEnd('.', ',', ';', '!', '?', '،', '؛', '؟', ')', ']', '}')
             val normalized = if (
-                (cleaned.startsWith("t.me/", ignoreCase = true) || cleaned.startsWith("telegram.me/", ignoreCase = true))
+                cleaned.startsWith("t.me/", ignoreCase = true) ||
+                cleaned.startsWith("telegram.me/", ignoreCase = true)
             ) "https://$cleaned" else cleaned
             val cfg = parseSingleUri(normalized) ?: return
             val key = "${cfg.protocol}|${cfg.address.lowercase()}|${cfg.port}|${cfg.rawUri}"
@@ -154,11 +160,12 @@ object V2RayConfigParser {
             }
         }
 
-        for (rawLine in trimmed.lines()) {
+        for (rawLine in sanitizedInput.lines()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             val matches = multiUriInLineRegex.findAll(line).toList()
-            if (schemeStartRegex.containsMatchIn(line) && matches.size <= 1) {
+            // Only parse the whole line when it is a standalone VPN URI (which may have spaces in #remark)
+            if (vpnLineStartRegex.containsMatchIn(line) && matches.size == 1 && !line.contains("<")) {
                 addParsed(line)
             } else {
                 for (m in matches) {

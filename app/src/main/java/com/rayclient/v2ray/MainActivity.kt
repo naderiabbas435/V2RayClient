@@ -43,7 +43,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -262,7 +261,6 @@ fun NuvixApp(
     var engineMode by remember { mutableStateOf(repo.getEngineMode()) }
     var showOvpnLogDialog by remember { mutableStateOf(false) }
     var showSingBoxLogDialog by remember { mutableStateOf(false) }
-    var telegramPickerTarget by remember { mutableStateOf<V2RayConfig?>(null) }
     var ovpnAuthTarget by remember { mutableStateOf<V2RayConfig?>(null) }
     var ovpnAuthUser by remember { mutableStateOf("") }
     var ovpnAuthPass by remember { mutableStateOf("") }
@@ -383,7 +381,9 @@ fun NuvixApp(
         val isTgProxy = TelegramProxyHelper.isTelegramProxy(config)
         val isTgCapable = TelegramProxyHelper.isTelegramCapable(config)
         if (isTgProxy || (engineMode == EngineMode.TELEGRAM && isTgCapable)) {
-            telegramPickerTarget = config
+            if (!TelegramProxyHelper.launchSystemChooser(context, config)) {
+                Toast.makeText(context, "No Telegram app found on this device", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         val isOvpn = config.protocol.equals("OPENVPN", ignoreCase = true)
@@ -643,20 +643,39 @@ fun NuvixApp(
 
     fun importFromClipboard() {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
-        if (clipText.isNullOrBlank()) {
+        val clipItem = clipboard.primaryClip?.getItemAt(0)
+        val plainText = clipItem?.text?.toString()?.trim() ?: ""
+        val htmlText = clipItem?.htmlText?.trim() ?: ""
+        val combinedText = when {
+            plainText.isBlank() && htmlText.isBlank() -> ""
+            htmlText.isNotBlank() && (
+                TelegramProxyHelper.isTelegramProxyLink(htmlText) ||
+                htmlText.contains("vless://", ignoreCase = true) ||
+                htmlText.contains("vmess://", ignoreCase = true) ||
+                htmlText.contains("trojan://", ignoreCase = true) ||
+                htmlText.contains("ss://", ignoreCase = true) ||
+                htmlText.contains("socks5://", ignoreCase = true) ||
+                htmlText.contains("hysteria2://", ignoreCase = true) ||
+                htmlText.contains("hy2://", ignoreCase = true) ||
+                htmlText.contains("tuic://", ignoreCase = true) ||
+                htmlText.contains("ssh://", ignoreCase = true)
+            ) -> "$plainText\n$htmlText"
+            else -> plainText
+        }
+        if (combinedText.isBlank()) {
             Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!TelegramProxyHelper.isTelegramProxyLink(clipText) &&
-            (clipText.startsWith("http://", ignoreCase = true) || clipText.startsWith("https://", ignoreCase = true)) &&
-            !clipText.contains("\n")
+        if (!TelegramProxyHelper.isTelegramProxyLink(combinedText) &&
+            (plainText.startsWith("http://", ignoreCase = true) || plainText.startsWith("https://", ignoreCase = true)) &&
+            !plainText.contains("\n") &&
+            !plainText.contains(" ")
         ) {
             showSubDialog = true
             Toast.makeText(context, "Subscription URL detected", Toast.LENGTH_SHORT).show()
             return
         }
-        importText(clipText)
+        importText(combinedText)
     }
 
     fun addSubscription(name: String, url: String) {
@@ -1114,119 +1133,6 @@ fun NuvixApp(
             },
             dismissButton = {
                 TextButton(onClick = { ovpnAuthTarget = null }) { Text("Cancel") }
-            }
-        )
-    }
-
-    telegramPickerTarget?.let { tgTarget ->
-        val tgApps = remember(tgTarget.id) { TelegramProxyHelper.findInstalledTelegramApps(context) }
-        AlertDialog(
-            onDismissRequest = { telegramPickerTarget = null },
-            title = { Text("Choose Telegram App", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "${tgTarget.protocol} • ${tgTarget.address}:${tgTarget.port}",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (tgApps.isEmpty()) {
-                        Text(
-                            "No Telegram client detected directly. Use System Chooser below to pick your Telegram app.",
-                            fontSize = 13.sp
-                        )
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 280.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            tgApps.forEach { app ->
-                                Surface(
-                                    onClick = {
-                                        telegramPickerTarget = null
-                                        val ok = TelegramProxyHelper.launchInTelegram(context, tgTarget, app.packageName)
-                                        if (!ok) {
-                                            TelegramProxyHelper.launchSystemChooser(context, tgTarget)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        val bmp = remember(app.packageName) {
-                                            app.icon.toBitmap(96, 96, Bitmap.Config.ARGB_8888).asImageBitmap()
-                                        }
-                                        Image(
-                                            bitmap = bmp,
-                                            contentDescription = app.appName,
-                                            modifier = Modifier.size(34.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(app.appName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                            Text(app.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Surface(
-                        onClick = {
-                            telegramPickerTarget = null
-                            TelegramProxyHelper.launchSystemChooser(context, tgTarget)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Cloned / Dual App Telegram",
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    "Opens Android system chooser (Dual Apps / Work Profile)",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    telegramPickerTarget = null
-                    TelegramProxyHelper.launchSystemChooser(context, tgTarget)
-                }) {
-                    Text("System Chooser")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { telegramPickerTarget = null }) {
-                    Text("Cancel")
-                }
             }
         )
     }
