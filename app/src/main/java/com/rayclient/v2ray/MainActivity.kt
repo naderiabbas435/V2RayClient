@@ -103,10 +103,14 @@ import com.rayclient.v2ray.parser.NpvInspectResult
 import com.rayclient.v2ray.parser.V2RayConfigParser
 import com.rayclient.v2ray.ui.ConfigEditorScreen
 import com.rayclient.v2ray.vpn.ConnectionQuality
+import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
+import androidx.core.graphics.drawable.toBitmap
 import com.rayclient.v2ray.vpn.OpenVpnManager
 import com.rayclient.v2ray.vpn.SingBoxConfigBuilder
 import com.rayclient.v2ray.vpn.SingBoxManager
+import com.rayclient.v2ray.vpn.TelegramProxyHelper
 import com.rayclient.v2ray.vpn.TrafficStats
 import com.rayclient.v2ray.vpn.V2RayVpnService
 import com.rayclient.v2ray.vpn.VpnState
@@ -257,6 +261,7 @@ fun NuvixApp(
     var engineMode by remember { mutableStateOf(repo.getEngineMode()) }
     var showOvpnLogDialog by remember { mutableStateOf(false) }
     var showSingBoxLogDialog by remember { mutableStateOf(false) }
+    var telegramPickerTarget by remember { mutableStateOf<V2RayConfig?>(null) }
     var ovpnAuthTarget by remember { mutableStateOf<V2RayConfig?>(null) }
     var ovpnAuthUser by remember { mutableStateOf("") }
     var ovpnAuthPass by remember { mutableStateOf("") }
@@ -374,6 +379,12 @@ fun NuvixApp(
     }
 
     fun startSelectedEngine(config: V2RayConfig, overrideUser: String = "", overridePass: String = "") {
+        val isTgProxy = TelegramProxyHelper.isTelegramProxy(config)
+        val isTgCapable = TelegramProxyHelper.isTelegramCapable(config)
+        if (isTgProxy || (engineMode == EngineMode.TELEGRAM && isTgCapable)) {
+            telegramPickerTarget = config
+            return
+        }
         val isOvpn = config.protocol.equals("OPENVPN", ignoreCase = true)
         val isSingBoxNative = SingBoxConfigBuilder.isSingBoxNativeProtocol(config.protocol)
         when (engineMode) {
@@ -411,6 +422,21 @@ fun NuvixApp(
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
                         message = "Engine locked to OpenVPN. Switch to Auto to connect ${config.protocol}.",
+                        actionLabel = "Use Auto",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        engineMode = EngineMode.AUTO
+                        repo.setEngineMode(EngineMode.AUTO)
+                        startSelectedEngine(config, overrideUser, overridePass)
+                    }
+                }
+                return
+            }
+            EngineMode.TELEGRAM -> if (!isTgCapable) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Engine locked to Telegram Proxy. Select an MTProto or SOCKS5 proxy, or switch to Auto.",
                         actionLabel = "Use Auto",
                         duration = SnackbarDuration.Long
                     )
@@ -509,6 +535,12 @@ fun NuvixApp(
             if (active == null) {
                 currentTab = NavTab.SERVERS
                 Toast.makeText(context, "Please add or select a server first", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (TelegramProxyHelper.isTelegramProxy(active) ||
+                (engineMode == EngineMode.TELEGRAM && TelegramProxyHelper.isTelegramCapable(active))
+            ) {
+                startSelectedEngine(active)
                 return
             }
             val prepareIntent = VpnService.prepare(context)
@@ -700,7 +732,9 @@ fun NuvixApp(
             Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
             val delayMs = withTimeoutOrNull(3000L) {
                 try {
-                    if (target.protocol.equals("OPENVPN", ignoreCase = true)) {
+                    if (TelegramProxyHelper.isTelegramCapable(target)) {
+                        TelegramProxyHelper.measurePing(target)
+                    } else if (target.protocol.equals("OPENVPN", ignoreCase = true)) {
                         OpenVpnManager.measurePing(target.xrayJson, target.address, target.port, target.transport)
                     } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(target.protocol)) {
                         SingBoxManager.measurePing(context, target)
@@ -741,7 +775,7 @@ fun NuvixApp(
 
         pingAllJob = scope.launch(Dispatchers.IO) {
             Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
-            val sem = Semaphore(6)
+            val sem = Semaphore(10)
             try {
                 coroutineScope {
                     snapshot.map { cfg ->
@@ -749,7 +783,9 @@ fun NuvixApp(
                             sem.withPermit {
                                 val delayMs = withTimeoutOrNull(3000L) {
                                     try {
-                                        if (cfg.protocol.equals("OPENVPN", ignoreCase = true)) {
+                                        if (TelegramProxyHelper.isTelegramCapable(cfg)) {
+                                            TelegramProxyHelper.measurePing(cfg)
+                                        } else if (cfg.protocol.equals("OPENVPN", ignoreCase = true)) {
                                             OpenVpnManager.measurePing(cfg.xrayJson, cfg.address, cfg.port, cfg.transport)
                                         } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(cfg.protocol)) {
                                             SingBoxManager.measurePing(context, cfg)
@@ -1070,6 +1106,84 @@ fun NuvixApp(
             },
             dismissButton = {
                 TextButton(onClick = { ovpnAuthTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    telegramPickerTarget?.let { tgTarget ->
+        val tgApps = remember(tgTarget.id) { TelegramProxyHelper.findInstalledTelegramApps(context) }
+        AlertDialog(
+            onDismissRequest = { telegramPickerTarget = null },
+            title = { Text("Choose Telegram App", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${tgTarget.protocol} • ${tgTarget.address}:${tgTarget.port}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (tgApps.isEmpty()) {
+                        Text(
+                            "No Telegram client detected directly. Use System Chooser below to pick your Telegram app.",
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            tgApps.forEach { app ->
+                                Surface(
+                                    onClick = {
+                                        telegramPickerTarget = null
+                                        val ok = TelegramProxyHelper.launchInTelegram(context, tgTarget, app.packageName)
+                                        if (!ok) {
+                                            TelegramProxyHelper.launchSystemChooser(context, tgTarget)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        val bmp = remember(app.packageName) {
+                                            app.icon.toBitmap(96, 96, Bitmap.Config.ARGB_8888).asImageBitmap()
+                                        }
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = app.appName,
+                                            modifier = Modifier.size(34.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(app.appName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            Text(app.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    telegramPickerTarget = null
+                    TelegramProxyHelper.launchSystemChooser(context, tgTarget)
+                }) {
+                    Text("System Chooser")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { telegramPickerTarget = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }

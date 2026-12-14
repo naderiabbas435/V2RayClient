@@ -130,10 +130,14 @@ object V2RayConfigParser {
         if (trimmed.contains("[Interface]") && trimmed.contains("[Peer]")) {
             return listOfNotNull(parseWireGuardConf(trimmed, fileName.ifBlank { "WireGuard" }))
         }
-        return trimmed.lines()
+        val direct = trimmed.lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .mapNotNull { parseSingleUri(it) }
+        if (direct.isNotEmpty()) return direct
+
+                        val tgRegex = Regex("(tg://(?:proxy|socks)\\?[^\\s\"'<>]+|https?://t\\.me/(?:proxy|socks)\\?[^\\s\"'<>]+)", RegexOption.IGNORE_CASE)
+        return tgRegex.findAll(trimmed).mapNotNull { parseSingleUri(it.value) }.toList()
     }
 
     fun parseSingleUri(uriStr: String): V2RayConfig? {
@@ -149,6 +153,10 @@ object V2RayConfigParser {
                     uriStr.startsWith("hy2://", ignoreCase = true) -> parseHysteria2(uriStr)
                 uriStr.startsWith("tuic://", ignoreCase = true) -> parseTuic(uriStr)
                 uriStr.startsWith("ssh://", ignoreCase = true) -> parseSsh(uriStr)
+                uriStr.startsWith("tg://proxy", ignoreCase = true) ||
+                    uriStr.contains("t.me/proxy?", ignoreCase = true) -> parseMtproto(uriStr)
+                uriStr.startsWith("tg://socks", ignoreCase = true) ||
+                    uriStr.contains("t.me/socks?", ignoreCase = true) -> parseTgSocks(uriStr)
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
                 isOpenVpnConfig(uriStr) -> parseOpenVpn(uriStr, "OpenVPN")
@@ -448,6 +456,48 @@ object V2RayConfigParser {
             security = "tls",
             rawUri = uriStr,
             xrayJson = "{}"
+        )
+    }
+
+    private fun parseMtproto(uriStr: String): V2RayConfig {
+        val uri = Uri.parse(uriStr.trim())
+        val server = uri.getQueryParameter("server")?.trim() ?: throw IllegalArgumentException("Missing server")
+        val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 443
+        val secret = uri.getQueryParameter("secret")?.trim() ?: throw IllegalArgumentException("Missing secret")
+        val remark = decodeFragment(uri.fragment, "MTProto $server:$port")
+        return V2RayConfig(
+            remark = remark,
+            protocol = "MTPROTO",
+            address = server,
+            port = port,
+            transport = "mtproto",
+            security = "tls",
+            rawUri = "tg://proxy?server=$server&port=$port&secret=$secret",
+            xrayJson = "{}",
+            containerType = "TELEGRAM"
+        )
+    }
+
+    private fun parseTgSocks(uriStr: String): V2RayConfig {
+        val uri = Uri.parse(uriStr.trim())
+        val server = uri.getQueryParameter("server")?.trim() ?: throw IllegalArgumentException("Missing server")
+        val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 1080
+        val user = uri.getQueryParameter("user") ?: ""
+        val pass = uri.getQueryParameter("pass") ?: ""
+        val remark = decodeFragment(uri.fragment, "SOCKS5 $server:$port")
+        val authPart = if (user.isNotEmpty()) "${encParam(user)}:${encParam(pass)}@" else ""
+        val socksUri = "socks5://$authPart$server:$port"
+        val baseSocks = runCatching { parseSocks(socksUri) }.getOrNull()
+        return V2RayConfig(
+            remark = remark,
+            protocol = "TG_SOCKS",
+            address = server,
+            port = port,
+            transport = if (user.isNotEmpty()) "socks5 (auth)" else "socks5",
+            security = "none",
+            rawUri = uriStr.trim(),
+            xrayJson = baseSocks?.xrayJson ?: "{}",
+            containerType = "TELEGRAM"
         )
     }
 

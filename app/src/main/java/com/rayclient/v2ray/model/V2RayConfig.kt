@@ -123,5 +123,6 @@ enum class EngineMode(val label: String, val subtitle: String) {
     XRAY("Xray", "Force Xray Core (VLESS, VMess, Trojan, SS, WG, SOCKS)"),
     SINGBOX("sing-box", "Force sing-box Core (Hysteria2, TUIC, Reality, VLESS, VMess, Trojan, SS, WG)"),
     OPENVPN("OpenVPN", "Force official OpenVPN Core (.ovpn profiles)"),
-    NPV("NPV Tunnel", "Force NPV Tunnel (.npvt / .npvs) profiles")
+    NPV("NPV Tunnel", "Force NPV Tunnel (.npvt / .npvs) profiles"),
+    TELEGRAM("Telegram", "Open MTProto & SOCKS5 proxies directly in Telegram")
 }
