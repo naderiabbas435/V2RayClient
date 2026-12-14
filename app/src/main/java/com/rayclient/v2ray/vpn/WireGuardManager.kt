@@ -6,8 +6,8 @@ import androidx.compose.runtime.mutableStateListOf
 import com.rayclient.v2ray.model.V2RayConfig
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
-import com.wireguard.android.config.Config
-import com.wireguard.android.crypto.KeyPair
+import com.wireguard.config.Config
+import com.wireguard.crypto.KeyPair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
