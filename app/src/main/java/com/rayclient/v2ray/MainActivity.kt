@@ -647,7 +647,10 @@ fun NuvixApp(
             Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             return
         }
-        if (clipText.startsWith("http://", ignoreCase = true) || clipText.startsWith("https://", ignoreCase = true)) {
+        if (!TelegramProxyHelper.isTelegramProxyLink(clipText) &&
+            (clipText.startsWith("http://", ignoreCase = true) || clipText.startsWith("https://", ignoreCase = true)) &&
+            !clipText.contains("\n")
+        ) {
             showSubDialog = true
             Toast.makeText(context, "Subscription URL detected", Toast.LENGTH_SHORT).show()
             return
@@ -657,6 +660,10 @@ fun NuvixApp(
 
     fun addSubscription(name: String, url: String) {
         if (url.isBlank()) return
+        if (TelegramProxyHelper.isTelegramProxyLink(url)) {
+            importText(url)
+            return
+        }
         isUpdatingSubs = true
         val sub = SubscriptionItem(
             name = name.ifBlank { "Subscription ${subscriptions.size + 1}" },
@@ -1167,6 +1174,41 @@ fun NuvixApp(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            telegramPickerTarget = null
+                            TelegramProxyHelper.launchSystemChooser(context, tgTarget)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Cloned / Dual App Telegram",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    "Opens Android system chooser (Dual Apps / Work Profile)",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }

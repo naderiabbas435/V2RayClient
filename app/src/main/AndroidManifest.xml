@@ -17,6 +17,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" android:host="t.me" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:host="telegram.me" />
+        </intent>
     </queries>
 
     <application

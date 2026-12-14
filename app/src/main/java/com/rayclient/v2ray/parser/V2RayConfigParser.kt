@@ -136,7 +136,7 @@ object V2RayConfigParser {
             .mapNotNull { parseSingleUri(it) }
         if (direct.isNotEmpty()) return direct
 
-                        val tgRegex = Regex("(tg://(?:proxy|socks)\\?[^\\s\"'<>]+|https?://t\\.me/(?:proxy|socks)\\?[^\\s\"'<>]+)", RegexOption.IGNORE_CASE)
+                        val tgRegex = Regex("(tg://(?:proxy|socks)/?\\?[^\\s\"'<>]+|https?://(?:t|telegram)\\.me/(?:proxy|socks)/?\\?[^\\s\"'<>]+)", RegexOption.IGNORE_CASE)
         return tgRegex.findAll(trimmed).mapNotNull { parseSingleUri(it.value) }.toList()
     }
 
@@ -154,9 +154,11 @@ object V2RayConfigParser {
                 uriStr.startsWith("tuic://", ignoreCase = true) -> parseTuic(uriStr)
                 uriStr.startsWith("ssh://", ignoreCase = true) -> parseSsh(uriStr)
                 uriStr.startsWith("tg://proxy", ignoreCase = true) ||
-                    uriStr.contains("t.me/proxy?", ignoreCase = true) -> parseMtproto(uriStr)
+                    uriStr.contains("t.me/proxy", ignoreCase = true) ||
+                    uriStr.contains("telegram.me/proxy", ignoreCase = true) -> parseMtproto(uriStr)
                 uriStr.startsWith("tg://socks", ignoreCase = true) ||
-                    uriStr.contains("t.me/socks?", ignoreCase = true) -> parseTgSocks(uriStr)
+                    uriStr.contains("t.me/socks", ignoreCase = true) ||
+                    uriStr.contains("telegram.me/socks", ignoreCase = true) -> parseTgSocks(uriStr)
                 uriStr.trim().startsWith("{") -> parseRawJson(uriStr.trim())
                 uriStr.contains("[Interface]") && uriStr.contains("[Peer]") -> parseWireGuardConf(uriStr, "WireGuard")
                 isOpenVpnConfig(uriStr) -> parseOpenVpn(uriStr, "OpenVPN")

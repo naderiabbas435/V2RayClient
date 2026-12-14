@@ -20,6 +20,16 @@ data class TelegramAppInfo(
 
 object TelegramProxyHelper {
 
+    fun isTelegramProxyLink(text: String): Boolean {
+        val t = text.trim().lowercase()
+        return t.startsWith("tg://proxy") ||
+            t.startsWith("tg://socks") ||
+            t.contains("t.me/proxy") ||
+            t.contains("t.me/socks") ||
+            t.contains("telegram.me/proxy") ||
+            t.contains("telegram.me/socks")
+    }
+
     fun isTelegramProxy(config: V2RayConfig): Boolean {
         val p = config.protocol.uppercase()
         return p == "MTPROTO" || p == "TG_SOCKS" ||
@@ -64,24 +74,26 @@ object TelegramProxyHelper {
 
     fun findInstalledTelegramApps(context: Context): List<TelegramAppInfo> {
         val pm = context.packageManager
-        val probeIntent = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("tg://proxy?server=1.1.1.1&port=443&secret=dd00000000000000000000000000000000")
+        val probes = listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse("tg://proxy?server=1.1.1.1&port=443&secret=dd00000000000000000000000000000000")),
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/proxy?server=1.1.1.1&port=443&secret=dd00000000000000000000000000000000"))
         )
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PackageManager.MATCH_ALL
         } else {
             PackageManager.MATCH_DEFAULT_ONLY
         }
-        val resolved = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(probeIntent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(probeIntent, flags)
+        val resolved = probes.flatMap { probeIntent ->
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(probeIntent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(probeIntent, flags)
+                }
+            } catch (_: Exception) {
+                emptyList()
             }
-        } catch (_: Exception) {
-            emptyList()
         }
 
         val seen = HashSet<String>()
