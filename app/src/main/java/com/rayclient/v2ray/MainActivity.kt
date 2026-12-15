@@ -31,7 +31,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
@@ -46,8 +48,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
@@ -298,6 +302,13 @@ fun NuvixApp(
     var showSearchBar by remember { mutableStateOf(false) }
     var protocolFilter by remember { mutableStateOf("ALL") }
     var sortMode by remember { mutableStateOf("DEFAULT") }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var multiSelectIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var deleteMenuExpanded by remember { mutableStateOf(false) }
+    var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDeleteLabel by remember { mutableStateOf("") }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
 
     var isTestingPing by remember { mutableStateOf(false) }
     var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -930,20 +941,50 @@ fun NuvixApp(
         testingIds = emptySet()
     }
 
-    fun testAllPings() {
-        if (configs.isEmpty()) return
+    fun testAllPings(targetProtocol: String = "ALL") {
+        val snapshot = if (targetProtocol == "ALL") configs else configs.filter { it.protocol == targetProtocol }
+        if (snapshot.isEmpty()) return
         if (isTestingPing) {
             cancelPingAll()
             return
         }
         isTestingPing = true
-        val snapshot = configs
         testingIds = snapshot.map { it.id }.toSet()
         pingCompleted = 0
         pingTotal = snapshot.size
 
+        val needsXrayCore = snapshot.any { cfg ->
+            !TelegramProxyHelper.isTelegramCapable(cfg) &&
+                !WireGuardManager.isWireGuardProtocol(cfg.protocol) &&
+                !cfg.protocol.equals("OPENVPN", ignoreCase = true) &&
+                !(engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(cfg.protocol))
+        }
+
         pingAllJob = scope.launch(Dispatchers.IO) {
+            if (needsXrayCore) {
+                runCatching { Libv2ray.initCoreEnv(context.filesDir.absolutePath, "") }
+            }
             val sem = Semaphore(10)
+            val resultMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+            val doneIds = java.util.Collections.synchronizedSet(HashSet<String>())
+            val dirty = java.util.concurrent.atomic.AtomicBoolean(false)
+
+            val uiFlushJob = launch(Dispatchers.Main) {
+                while (true) {
+                    delay(180)
+                    if (dirty.getAndSet(false)) {
+                        val snapResults = HashMap(resultMap)
+                        val snapDone = synchronized(doneIds) { HashSet(doneIds) }
+                        configs = configs.map { cfg ->
+                            val r = snapResults[cfg.id]
+                            if (r != null) cfg.copy(latencyMs = r) else cfg
+                        }
+                        testingIds = testingIds - snapDone
+                        pingCompleted = snapDone.size
+                    }
+                }
+            }
+
             try {
                 coroutineScope {
                     snapshot.map { cfg ->
@@ -960,26 +1001,29 @@ fun NuvixApp(
                                         } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(cfg.protocol)) {
                                             SingBoxManager.measurePing(context, cfg)
                                         } else {
-                                            Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
                                             Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
                                         }
                                     } catch (_: Exception) {
                                         -1L
                                     }
                                 } ?: -1L
-                                withContext(Dispatchers.Main) {
-                                    configs = configs.map {
-                                        if (it.id == cfg.id) it.copy(latencyMs = delayMs) else it
-                                    }
-                                    testingIds = testingIds - cfg.id
-                                    pingCompleted++
-                                }
+                                resultMap[cfg.id] = delayMs
+                                synchronized(doneIds) { doneIds.add(cfg.id) }
+                                dirty.set(true)
                             }
                         }
                     }.awaitAll()
                 }
             } finally {
+                uiFlushJob.cancel()
                 withContext(Dispatchers.Main) {
+                    val finalResults = HashMap(resultMap)
+                    if (finalResults.isNotEmpty()) {
+                        configs = configs.map { cfg ->
+                            val r = finalResults[cfg.id]
+                            if (r != null) cfg.copy(latencyMs = r) else cfg
+                        }
+                    }
                     repo.saveConfigs(configs)
                     isTestingPing = false
                     testingIds = emptySet()
@@ -995,6 +1039,8 @@ fun NuvixApp(
         val updated = configs.filterNot { it.id == target.id }
         configs = updated
         repo.saveConfigs(updated)
+        repo.removeOpenVpnCreds(listOf(target.id))
+        multiSelectIds = multiSelectIds - target.id
         if (selectedId == target.id) {
             selectedId = updated.firstOrNull()?.id
             repo.setSelectedId(selectedId)
@@ -1014,31 +1060,23 @@ fun NuvixApp(
         }
     }
 
-    fun removeDeadServers() {
-        val previous = configs
-        val prevSelected = selectedId
-        val updated = configs.filterNot { it.latencyMs != null && it.latencyMs < 0 }
-        if (updated.size == configs.size) return
-        val removedCount = configs.size - updated.size
+    fun bulkDeleteConfigs(targetIds: Set<String>) {
+        if (targetIds.isEmpty()) return
+        val actualIds = configs.asSequence().map { it.id }.filter { targetIds.contains(it) }.toSet()
+        if (actualIds.isEmpty()) return
+        val updated = configs.filterNot { actualIds.contains(it.id) }
         configs = updated
         repo.saveConfigs(updated)
-        if (selectedId != null && updated.none { it.id == selectedId }) {
+        repo.removeOpenVpnCreds(actualIds)
+        multiSelectIds = multiSelectIds - actualIds
+        if (multiSelectIds.isEmpty()) {
+            isMultiSelectMode = false
+        }
+        if (selectedId != null && actualIds.contains(selectedId)) {
             selectedId = updated.firstOrNull()?.id
             repo.setSelectedId(selectedId)
         }
-        scope.launch {
-            val res = snackbarHostState.showSnackbar(
-                message = "Removed $removedCount timed-out server(s)",
-                actionLabel = "Undo",
-                duration = SnackbarDuration.Short
-            )
-            if (res == SnackbarResult.ActionPerformed) {
-                configs = previous
-                selectedId = prevSelected
-                repo.saveConfigs(previous)
-                repo.setSelectedId(prevSelected)
-            }
-        }
+        Toast.makeText(context, "Deleted ${actualIds.size} config(s)", Toast.LENGTH_SHORT).show()
     }
 
     fun runLeakTest() {
@@ -1087,44 +1125,238 @@ fun NuvixApp(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(id = R.drawable.nuvix_logo),
-                            contentDescription = "Nuvix VPN",
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Nuvix VPN",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp
-                        )
+            val visibleFilteredIds = remember(configs, searchQuery, protocolFilter) {
+                configs.asSequence()
+                    .filter { cfg ->
+                        (protocolFilter == "ALL" || cfg.protocol == protocolFilter) &&
+                            (searchQuery.isBlank() ||
+                                cfg.remark.contains(searchQuery, ignoreCase = true) ||
+                                cfg.address.contains(searchQuery, ignoreCase = true) ||
+                                cfg.port.toString().contains(searchQuery) ||
+                                cfg.protocol.contains(searchQuery, ignoreCase = true))
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                ),
-                actions = {
-                    if (currentTab == NavTab.SERVERS && configs.isNotEmpty()) {
+                    .map { it.id }
+                    .toSet()
+            }
+            val categoryNonResponsiveIds = remember(configs, protocolFilter) {
+                configs.asSequence()
+                    .filter { cfg ->
+                        (protocolFilter == "ALL" || cfg.protocol == protocolFilter) &&
+                            cfg.latencyMs != null && cfg.latencyMs < 0
+                    }
+                    .map { it.id }
+                    .toSet()
+            }
+
+            if (currentTab == NavTab.SERVERS && isMultiSelectMode && configs.isNotEmpty()) {
+                TopAppBar(
+                    navigationIcon = {
                         IconButton(onClick = {
-                            showSearchBar = !showSearchBar
-                            if (!showSearchBar) searchQuery = ""
+                            isMultiSelectMode = false
+                            multiSelectIds = emptySet()
                         }) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search")
+                            Icon(Icons.Rounded.Close, contentDescription = "Exit Multi-Select")
                         }
-                        IconButton(onClick = { testAllPings() }, enabled = !isTestingPing) {
-                            Icon(Icons.Rounded.NetworkCheck, contentDescription = "Ping All")
+                    },
+                    title = {
+                        Text(
+                            text = "${multiSelectIds.size} selected",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ),
+                    actions = {
+                        val allVisibleSelected = visibleFilteredIds.isNotEmpty() && visibleFilteredIds.all { multiSelectIds.contains(it) }
+                        IconButton(onClick = {
+                            multiSelectIds = if (allVisibleSelected) {
+                                multiSelectIds - visibleFilteredIds
+                            } else {
+                                multiSelectIds + visibleFilteredIds
+                            }
+                        }) {
+                            Icon(
+                                Icons.Rounded.SelectAll,
+                                contentDescription = "Select All",
+                                tint = if (allVisibleSelected) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                            )
                         }
-                        IconButton(onClick = { showAddSheet = true }) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add")
+                        IconButton(
+                            enabled = multiSelectIds.isNotEmpty(),
+                            onClick = {
+                                val exactIds = configs.asSequence().map { it.id }.filter { multiSelectIds.contains(it) }.toSet()
+                                if (exactIds.isNotEmpty()) {
+                                    pendingDeleteIds = exactIds
+                                    pendingDeleteLabel = "selected"
+                                    showDeleteConfirmDialog = true
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete Selected",
+                                tint = if (multiSelectIds.isNotEmpty()) Color(0xFFEF4444) else LocalContentColor.current.copy(alpha = 0.38f)
+                            )
                         }
                     }
-                }
-            )
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(
+                                painter = painterResource(id = R.drawable.nuvix_logo),
+                                contentDescription = "Nuvix VPN",
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Nuvix VPN",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
+                    actions = {
+                        if (currentTab == NavTab.SERVERS && configs.isNotEmpty()) {
+                            IconButton(
+                                modifier = Modifier.size(40.dp),
+                                onClick = {
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar) searchQuery = ""
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = "Search",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = if (showSearchBar) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                                )
+                            }
+                            IconButton(
+                                modifier = Modifier.size(40.dp),
+                                onClick = { testAllPings(protocolFilter) }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Bolt,
+                                    contentDescription = "Ping All",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = if (isTestingPing) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    modifier = Modifier.size(40.dp),
+                                    onClick = { sortMenuExpanded = true }
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Sort,
+                                        contentDescription = "Sort",
+                                        modifier = Modifier.size(22.dp),
+                                        tint = if (sortMode != "DEFAULT") MaterialTheme.colorScheme.primary else LocalContentColor.current
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = sortMenuExpanded,
+                                    onDismissRequest = { sortMenuExpanded = false }
+                                ) {
+                                    listOf(
+                                        "DEFAULT" to "Default",
+                                        "PING_ASC" to "Lowest Ping",
+                                        "PING_DESC" to "Highest Ping",
+                                        "NAME" to "Name (A-Z)",
+                                        "PROTOCOL" to "Protocol"
+                                    ).forEach { (key, title) ->
+                                        DropdownMenuItem(
+                                            text = { Text(title, fontWeight = if (sortMode == key) FontWeight.Bold else FontWeight.Normal) },
+                                            trailingIcon = if (sortMode == key) {
+                                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                sortMenuExpanded = false
+                                                sortMode = key
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Box {
+                                IconButton(
+                                    modifier = Modifier.size(40.dp),
+                                    onClick = { deleteMenuExpanded = true }
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete",
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = deleteMenuExpanded,
+                                    onDismissRequest = { deleteMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            val suffix = if (multiSelectIds.isNotEmpty()) " (${multiSelectIds.size})" else ""
+                                            Text("Delete Selected$suffix")
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            deleteMenuExpanded = false
+                                            if (multiSelectIds.isEmpty()) {
+                                                isMultiSelectMode = true
+                                                Toast.makeText(context, "Select configs to delete", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                val exactIds = configs.asSequence().map { it.id }.filter { multiSelectIds.contains(it) }.toSet()
+                                                if (exactIds.isNotEmpty()) {
+                                                    pendingDeleteIds = exactIds
+                                                    pendingDeleteLabel = "selected"
+                                                    showDeleteConfirmDialog = true
+                                                }
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete Non-Responsive (${categoryNonResponsiveIds.size})") },
+                                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            deleteMenuExpanded = false
+                                            if (categoryNonResponsiveIds.isEmpty()) {
+                                                Toast.makeText(context, "No non-responsive configs in this category", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                pendingDeleteIds = categoryNonResponsiveIds
+                                                pendingDeleteLabel = "non-responsive"
+                                                showDeleteConfirmDialog = true
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                            IconButton(
+                                modifier = Modifier.size(40.dp),
+                                onClick = { showAddSheet = true }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "Add",
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
         },
         bottomBar = {
             NavigationBar(
@@ -1179,13 +1411,22 @@ fun NuvixApp(
                     showSearchBar = showSearchBar,
                     protocolFilter = protocolFilter,
                     sortMode = sortMode,
+                    isMultiSelectMode = isMultiSelectMode,
+                    multiSelectIds = multiSelectIds,
                     isTestingPing = isTestingPing,
                     testingIds = testingIds,
                     pingCompleted = pingCompleted,
                     pingTotal = pingTotal,
                     onSearchChange = { searchQuery = it },
                     onProtocolFilterChange = { protocolFilter = it },
-                    onSortModeChange = { sortMode = it },
+                    onToggleMultiSelect = { cfg ->
+                        if (!isMultiSelectMode) isMultiSelectMode = true
+                        multiSelectIds = if (multiSelectIds.contains(cfg.id)) {
+                            multiSelectIds - cfg.id
+                        } else {
+                            multiSelectIds + cfg.id
+                        }
+                    },
                     onCancelPingAll = { cancelPingAll() },
                     onSelect = {
                         selectedId = it.id
@@ -1207,7 +1448,6 @@ fun NuvixApp(
                         context.startActivity(Intent.createChooser(share, "Share Config"))
                     },
                     onDelete = { deleteWithUndo(it) },
-                    onRemoveDead = { removeDeadServers() },
                     onOpenSubs = { showSubDialog = true },
                     onImportClipboard = { importFromClipboard() },
                     onImportFile = { filePickerLauncher.launch(arrayOf("*/*")) },
@@ -1419,6 +1659,44 @@ fun NuvixApp(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showDeleteConfirmDialog && pendingDeleteIds.isNotEmpty()) {
+        val exactCount = pendingDeleteIds.size
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirmDialog = false },
+            title = { Text("Confirm Delete", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (pendingDeleteLabel == "selected") {
+                        "Are you sure you want to delete $exactCount selected config(s)?"
+                    } else {
+                        "Are you sure you want to delete $exactCount non-responsive config(s)?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    onClick = {
+                        val idsToDelete = pendingDeleteIds
+                        showDeleteConfirmDialog = false
+                        pendingDeleteIds = emptySet()
+                        bulkDeleteConfigs(idsToDelete)
+                    }
+                ) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showDeleteConfirmDialog = false
+                    pendingDeleteIds = emptySet()
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     lastCrashText?.let { crash ->
@@ -2341,6 +2619,7 @@ fun MetricCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ServersScreen(
     configs: List<V2RayConfig>,
@@ -2351,13 +2630,15 @@ fun ServersScreen(
     showSearchBar: Boolean,
     protocolFilter: String,
     sortMode: String,
+    isMultiSelectMode: Boolean,
+    multiSelectIds: Set<String>,
     isTestingPing: Boolean,
     testingIds: Set<String>,
     pingCompleted: Int,
     pingTotal: Int,
     onSearchChange: (String) -> Unit,
     onProtocolFilterChange: (String) -> Unit,
-    onSortModeChange: (String) -> Unit,
+    onToggleMultiSelect: (V2RayConfig) -> Unit,
     onCancelPingAll: () -> Unit,
     onSelect: (V2RayConfig) -> Unit,
     onQuickConnect: (V2RayConfig) -> Unit,
@@ -2366,7 +2647,6 @@ fun ServersScreen(
     onCopy: (V2RayConfig) -> Unit,
     onShare: (V2RayConfig) -> Unit,
     onDelete: (V2RayConfig) -> Unit,
-    onRemoveDead: () -> Unit,
     onOpenSubs: () -> Unit,
     onImportClipboard: () -> Unit,
     onImportFile: () -> Unit,
@@ -2419,9 +2699,6 @@ fun ServersScreen(
         val subMap = remember(subscriptions) {
             subscriptions.associateBy({ it.id }, { it.name })
         }
-        val deadCount = remember(configs) {
-            configs.count { it.latencyMs != null && it.latencyMs < 0 }
-        }
         val filtered = remember(configs, searchQuery, protocolFilter, sortMode) {
             configs
                 .filter { cfg ->
@@ -2454,8 +2731,6 @@ fun ServersScreen(
                     }
                 }
         }
-
-        var sortMenuExpanded by remember { mutableStateOf(false) }
 
         Column(modifier = Modifier.fillMaxSize()) {
             if (showSearchBar) {
@@ -2500,52 +2775,6 @@ fun ServersScreen(
                     )
                 }
 
-                Box {
-                    val sortLabel = when (sortMode) {
-                        "PING_ASC" -> "Sort: Lowest Ping"
-                        "PING_DESC" -> "Sort: Highest Ping"
-                        "NAME" -> "Sort: Name"
-                        "PROTOCOL" -> "Sort: Protocol"
-                        else -> "Sort: Default"
-                    }
-                    FilterChip(
-                        selected = sortMode != "DEFAULT",
-                        onClick = { sortMenuExpanded = true },
-                        leadingIcon = { Icon(Icons.Rounded.Sort, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(sortLabel, fontSize = 12.sp) }
-                    )
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false }
-                    ) {
-                        listOf(
-                            "DEFAULT" to "Default",
-                            "PING_ASC" to "Lowest Ping",
-                            "PING_DESC" to "Highest Ping",
-                            "NAME" to "Name (A-Z)",
-                            "PROTOCOL" to "Protocol"
-                        ).forEach { (key, title) ->
-                            DropdownMenuItem(
-                                text = { Text(title, fontWeight = if (sortMode == key) FontWeight.Bold else FontWeight.Normal) },
-                                trailingIcon = if (sortMode == key) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                } else null,
-                                onClick = {
-                                    sortMenuExpanded = false
-                                    onSortModeChange(key)
-                                }
-                            )
-                        }
-                    }
-                }
-
-                if (deadCount > 0) {
-                    AssistChip(
-                        onClick = onRemoveDead,
-                        leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Clean $deadCount Dead", fontSize = 12.sp) }
-                    )
-                }
             }
 
             if (isTestingPing) {
@@ -2583,6 +2812,7 @@ fun ServersScreen(
             ) {
                 items(filtered, key = { it.id }) { config ->
                     val isSelected = config.id == selectedId
+                    val isMultiSelected = multiSelectIds.contains(config.id)
                     val isThisConnected = isSelected && vpnState == VpnState.CONNECTED
                     val isTestingThis = testingIds.contains(config.id)
                     val protoColor = protocolColor(config.protocol)
@@ -2590,19 +2820,38 @@ fun ServersScreen(
 
                     Surface(
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = if (isSelected) BorderStroke(2.dp, if (isThisConnected) Color(0xFF10B981) else MaterialTheme.colorScheme.primary) else null,
+                        color = if (isMultiSelectMode && isMultiSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = when {
+                            isMultiSelectMode && isMultiSelected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                            isSelected -> BorderStroke(2.dp, if (isThisConnected) Color(0xFF10B981) else MaterialTheme.colorScheme.primary)
+                            else -> null
+                        },
                         tonalElevation = 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelect(config) }
+                            .combinedClickable(
+                                onClick = {
+                                    if (isMultiSelectMode) onToggleMultiSelect(config) else onSelect(config)
+                                },
+                                onLongClick = { onToggleMultiSelect(config) }
+                            )
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                                .padding(start = if (isMultiSelectMode) 6.dp else 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (isMultiSelectMode) {
+                                Checkbox(
+                                    checked = isMultiSelected,
+                                    onCheckedChange = { onToggleMultiSelect(config) }
+                                )
+                            }
                             Surface(
                                 color = protoColor.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(10.dp)

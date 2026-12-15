@@ -76,6 +76,16 @@ class ConfigRepository(context: Context) {
             .apply()
     }
 
+    fun removeOpenVpnCreds(configIds: Collection<String>) {
+        if (configIds.isEmpty()) return
+        val editor = prefs.edit()
+        configIds.forEach { id ->
+            editor.remove("ovpn_user_$id")
+            editor.remove("ovpn_pass_$id")
+        }
+        editor.apply()
+    }
+
     fun getThemeMode(): ThemeMode {
         val name = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
         return try {
