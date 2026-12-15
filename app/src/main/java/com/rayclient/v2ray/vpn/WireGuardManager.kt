@@ -52,12 +52,42 @@ object WireGuardManager {
         override fun onStateChange(newState: Tunnel.State) {
             onState(newState)
         }
+        override fun isIpv4ResolutionPreferred(): Boolean = false
     }
 
     private fun ensureBackend(context: Context): GoBackend {
         val existing = backend
         if (existing != null) return existing
-        return GoBackend(context.applicationContext).also { backend = it }
+        val appCtx = context.applicationContext
+        val created = GoBackend::class.java.constructors
+            .sortedBy { it.parameterCount }
+            .firstNotNullOfOrNull { ctor ->
+                runCatching {
+                    when (ctor.parameterCount) {
+                        1 -> ctor.newInstance(appCtx) as GoBackend
+                        2 -> {
+                            val p1Type = ctor.parameterTypes[1]
+                            val p1Val = if (p1Type.isInterface) {
+                                java.lang.reflect.Proxy.newProxyInstance(
+                                    p1Type.classLoader,
+                                    arrayOf(p1Type)
+                                ) { _, method, _ ->
+                                    when (method.returnType) {
+                                        Boolean::class.javaPrimitiveType -> false
+                                        Int::class.javaPrimitiveType -> 0
+                                        Long::class.javaPrimitiveType -> 0L
+                                        else -> null
+                                    }
+                                }
+                            } else null
+                            ctor.newInstance(appCtx, p1Val) as GoBackend
+                        }
+                        else -> null
+                    }
+                }.getOrNull()
+            } ?: error("Cannot instantiate GoBackend")
+        backend = created
+        return created
     }
 
     private fun appendLog(msg: String) {
@@ -264,7 +294,7 @@ object WireGuardManager {
                             _statusMessage.value = "Disconnected"
                             _connectedSinceMs.value = 0L
                         }
-                        Tunnel.State.TOGGLE -> Unit
+                        else -> Unit
                     }
                 }
                 activeTunnel = tunnel
