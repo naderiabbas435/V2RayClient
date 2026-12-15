@@ -2,10 +2,10 @@ package com.rayclient.v2ray.vpn
 
 import android.content.Context
 import android.util.Log
-import androidx.compose.runtime.mutableStateListOf
 import com.rayclient.v2ray.model.V2RayConfig
 import org.amnezia.awg.backend.GoBackend
 import org.amnezia.awg.backend.Tunnel
+import org.amnezia.awg.config.BadConfigException
 import org.amnezia.awg.config.Config
 import org.amnezia.awg.crypto.KeyPair
 import kotlinx.coroutines.CoroutineScope
@@ -38,7 +38,8 @@ object WireGuardManager {
     private val _connectedSinceMs = MutableStateFlow(0L)
     val connectedSinceMs: StateFlow<Long> = _connectedSinceMs.asStateFlow()
 
-    val logs = mutableStateListOf<String>()
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
     private var backend: GoBackend? = null
     private var activeTunnel: NuvixWgTunnel? = null
@@ -103,8 +104,8 @@ object WireGuardManager {
     }
 
     private fun appendLog(msg: String) {
-        if (logs.size > 150) logs.removeAt(0)
-        logs.add(msg)
+        val current = _logs.value
+        _logs.value = (current + msg).takeLast(150)
     }
 
     fun generateKeyPair(): Pair<String, String> {
@@ -178,54 +179,83 @@ object WireGuardManager {
         }
     }
 
-    private fun sanitizeConfForGoBackend(rawConf: String): String {
-        val amneziaOnlyKeys = setOf("reserved")
+    private fun sanitizeConfForGoBackend(rawConf: String, includeAmnezia: Boolean = true): String {
+        val interfaceWhitelist = mutableSetOf(
+            "privatekey", "address", "dns", "mtu", "listenport",
+            "includedapplications", "excludedapplications"
+        ).apply {
+            if (includeAmnezia) {
+                addAll(listOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"))
+            }
+        }
+        val peerWhitelist = setOf(
+            "publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"
+        )
+
+        var section = ""
         var hasDns = false
         var hasAllowedIps = false
         var hasKeepalive = false
-        val outLines = mutableListOf<String>()
+        val interfaceLines = mutableListOf<String>()
+        val peerLines = mutableListOf<String>()
 
-        for (rawLine in rawConf.lines()) {
-            val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
-            if (line.startsWith("[")) {
-                outLines.add(line)
+        for (rawLine in rawConf.replace("\r\n", "\n").replace("\r", "\n").lines()) {
+            val noComment = rawLine
+                .replace(Regex("\\s+[#;].*$"), "")
+                .trim()
+            if (noComment.isEmpty() || noComment.startsWith("#") || noComment.startsWith(";")) continue
+            if (noComment.equals("[Interface]", ignoreCase = true)) {
+                section = "interface"
                 continue
             }
-            val eqIdx = line.indexOf('=')
+            if (noComment.equals("[Peer]", ignoreCase = true)) {
+                section = "peer"
+                continue
+            }
+            if (noComment.startsWith("[")) {
+                section = ""
+                continue
+            }
+
+            val eqIdx = noComment.indexOf('=')
             if (eqIdx <= 0) continue
-            val key = line.substring(0, eqIdx).trim().lowercase()
-            if (key in amneziaOnlyKeys) continue
-            if (key == "dns") hasDns = true
-            if (key == "allowedips") hasAllowedIps = true
-            if (key == "persistentkeepalive") hasKeepalive = true
-            outLines.add(line)
+            val rawKey = noComment.substring(0, eqIdx).trim()
+            val keyLower = rawKey.lowercase()
+            var value = noComment.substring(eqIdx + 1).trim()
+            if (value.isEmpty()) continue
+
+            when (section) {
+                "interface" -> {
+                    if (keyLower !in interfaceWhitelist) continue
+                    if (keyLower == "address" || keyLower == "dns") {
+                        value = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+                        if (value.isEmpty()) continue
+                    }
+                    if (keyLower == "dns") hasDns = true
+                    interfaceLines.add("$rawKey = $value")
+                }
+                "peer" -> {
+                    if (keyLower !in peerWhitelist) continue
+                    if (keyLower == "allowedips") {
+                        value = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+                        if (value.isEmpty()) continue
+                        hasAllowedIps = true
+                    }
+                    if (keyLower == "persistentkeepalive") hasKeepalive = true
+                    peerLines.add("$rawKey = $value")
+                }
+            }
         }
 
-        // Ensure sensible defaults like official WireGuard / WG Tunnel
         val finalLines = mutableListOf<String>()
-        var inInterface = false
-        var inPeer = false
-        for (l in outLines) {
-            if (l.equals("[Interface]", ignoreCase = true)) {
-                inInterface = true
-                inPeer = false
-                finalLines.add(l)
-                if (!hasDns) finalLines.add("DNS = 1.1.1.1, 8.8.8.8")
-                continue
-            }
-            if (l.equals("[Peer]", ignoreCase = true)) {
-                inInterface = false
-                inPeer = true
-                finalLines.add(l)
-                if (!hasAllowedIps) finalLines.add("AllowedIPs = 0.0.0.0/0, ::/0")
-                if (!hasKeepalive) finalLines.add("PersistentKeepalive = 25")
-                continue
-            }
-            if (inInterface || inPeer) {
-                finalLines.add(l)
-            }
-        }
+        finalLines.add("[Interface]")
+        finalLines.addAll(interfaceLines)
+        if (!hasDns) finalLines.add("DNS = 1.1.1.1, 8.8.8.8")
+        finalLines.add("")
+        finalLines.add("[Peer]")
+        finalLines.addAll(peerLines)
+        if (!hasAllowedIps) finalLines.add("AllowedIPs = 0.0.0.0/0, ::/0")
+        if (!hasKeepalive) finalLines.add("PersistentKeepalive = 25")
         return finalLines.joinToString("\n")
     }
 
@@ -286,7 +316,14 @@ object WireGuardManager {
                 }
 
                 val confText = buildStandardConf(config)
-                val wgConfig = Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
+                val wgConfig = try {
+                    Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
+                } catch (bce: BadConfigException) {
+                    appendLog("Config.parse warning: ${bce.section}/${bce.location}: ${bce.reason} (${bce.text})")
+                    // Fallback: retry with standard WireGuard keys if AmneziaWG extra params caused BadConfigException
+                    val stdConf = sanitizeConfForGoBackend(config.rawUri.ifBlank { confText }, includeAmnezia = false)
+                    Config.parse(ByteArrayInputStream(stdConf.toByteArray(StandardCharsets.UTF_8)))
+                }
                 val safeName = config.remark
                     .replace(Regex("[^A-Za-z0-9_=+.-]"), "_")
                     .take(15)
@@ -327,9 +364,13 @@ object WireGuardManager {
                 }
             } catch (e: Throwable) {
                 val root = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
-                val detail = root.message?.takeIf { it.isNotBlank() }
-                    ?: root.cause?.message?.takeIf { it.isNotBlank() }
-                    ?: root::class.java.simpleName
+                val detail = if (root is BadConfigException) {
+                    "${root.section}/${root.location}: ${root.reason} (${root.text})"
+                } else {
+                    root.message?.takeIf { it.isNotBlank() }
+                        ?: root.cause?.message?.takeIf { it.isNotBlank() }
+                        ?: root::class.java.simpleName
+                }
                 Log.e(TAG, "WireGuard start failed: $detail", root)
                 _vpnState.value = VpnState.ERROR
                 _statusMessage.value = "WG: $detail"
