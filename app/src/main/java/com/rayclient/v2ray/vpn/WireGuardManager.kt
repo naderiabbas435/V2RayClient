@@ -59,16 +59,17 @@ object WireGuardManager {
         val existing = backend
         if (existing != null) return existing
         val appCtx = context.applicationContext
+        val errors = mutableListOf<String>()
         val created = GoBackend::class.java.constructors
             .sortedBy { it.parameterCount }
             .firstNotNullOfOrNull { ctor ->
-                runCatching {
+                try {
                     when (ctor.parameterCount) {
                         1 -> ctor.newInstance(appCtx) as GoBackend
                         2 -> {
                             val p1Type = ctor.parameterTypes[1]
-                            val p1Val = if (p1Type.isInterface) {
-                                java.lang.reflect.Proxy.newProxyInstance(
+                            val p1Val: Any? = when {
+                                p1Type.isInterface -> java.lang.reflect.Proxy.newProxyInstance(
                                     p1Type.classLoader,
                                     arrayOf(p1Type)
                                 ) { _, method, _ ->
@@ -79,13 +80,24 @@ object WireGuardManager {
                                         else -> null
                                     }
                                 }
-                            } else null
+                                else -> runCatching {
+                                    p1Type.getConstructor(Context::class.java).newInstance(appCtx)
+                                }.getOrElse {
+                                    runCatching {
+                                        p1Type.getDeclaredConstructor().newInstance()
+                                    }.getOrNull()
+                                }
+                            }
                             ctor.newInstance(appCtx, p1Val) as GoBackend
                         }
                         else -> null
                     }
-                }.getOrNull()
-            } ?: error("Cannot instantiate GoBackend")
+                } catch (t: Throwable) {
+                    val cause = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
+                    errors.add("${ctor.parameterTypes.joinToString { it.simpleName }}: ${cause::class.java.simpleName}: ${cause.message}")
+                    null
+                }
+            } ?: error("Cannot instantiate GoBackend (${errors.joinToString("; ")})")
         backend = created
         return created
     }
@@ -314,11 +326,15 @@ object WireGuardManager {
                     appendLog("WireGuard returned state: $newState")
                 }
             } catch (e: Throwable) {
-                Log.e(TAG, "WireGuard start failed", e)
+                val root = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
+                val detail = root.message?.takeIf { it.isNotBlank() }
+                    ?: root.cause?.message?.takeIf { it.isNotBlank() }
+                    ?: root::class.java.simpleName
+                Log.e(TAG, "WireGuard start failed: $detail", root)
                 _vpnState.value = VpnState.ERROR
-                _statusMessage.value = e.message ?: "WireGuard error"
+                _statusMessage.value = "WG: $detail"
                 _connectedSinceMs.value = 0L
-                appendLog("WireGuard error: ${e.message}")
+                appendLog("WireGuard error: ${root::class.java.simpleName}: $detail")
             }
         }
     }
