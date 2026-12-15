@@ -364,31 +364,40 @@ fun NuvixApp(
     LaunchedEffect(vpnState, isWgActive, isOvpnActive) {
         if (vpnState == VpnState.CONNECTED && (isWgActive || isOvpnActive)) {
             externalConnectionQuality = ConnectionQuality.IDLE
-            delay(1000)
+            delay(150)
+            val probeUrls = listOf(
+                "http://connectivitycheck.gstatic.com/generate_204",
+                "https://cp.cloudflare.com/generate_204",
+                "https://www.gstatic.com/generate_204"
+            )
             while (true) {
                 val rtt = withContext(Dispatchers.IO) {
-                    var result = -1L
-                    for (probeUrl in listOf("https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204")) {
-                        var conn: java.net.HttpURLConnection? = null
-                        try {
-                            val t0 = System.currentTimeMillis()
-                            conn = (java.net.URL(probeUrl).openConnection() as java.net.HttpURLConnection).apply {
-                                connectTimeout = 3500
-                                readTimeout = 3500
-                                instanceFollowRedirects = false
-                                useCaches = false
+                    val ch = kotlinx.coroutines.channels.Channel<Long>(probeUrls.size)
+                    val jobs = probeUrls.map { probeUrl ->
+                        launch {
+                            var conn: java.net.HttpURLConnection? = null
+                            try {
+                                val t0 = System.currentTimeMillis()
+                                conn = (java.net.URL(probeUrl).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection).apply {
+                                    connectTimeout = 2200
+                                    readTimeout = 2200
+                                    instanceFollowRedirects = false
+                                    useCaches = false
+                                }
+                                val code = conn.responseCode
+                                if (code in 200..399) {
+                                    ch.trySend((System.currentTimeMillis() - t0).coerceAtLeast(1L))
+                                }
+                            } catch (_: Throwable) {
+                            } finally {
+                                runCatching { conn?.disconnect() }
                             }
-                            val code = conn.responseCode
-                            if (code in 200..399) {
-                                result = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                                break
-                            }
-                        } catch (_: Throwable) {
-                        } finally {
-                            runCatching { conn?.disconnect() }
                         }
                     }
-                    result
+                    val fastest = kotlinx.coroutines.withTimeoutOrNull(2400L) { ch.receive() } ?: -1L
+                    jobs.forEach { it.cancel() }
+                    ch.close()
+                    fastest
                 }
                 externalLiveLatencyMs = if (rtt > 0) rtt else null
                 externalConnectionQuality = when {
@@ -419,12 +428,15 @@ fun NuvixApp(
         }
     }
 
-    LaunchedEffect(vpnState, selectedId) {
+    LaunchedEffect(vpnState, selectedId, isWgActive, isOvpnActive) {
         if (vpnState == VpnState.CONNECTED) {
+            val useLocalProxy = !(isWgActive || isOvpnActive)
             var loc: ExitLocation? = null
-            for (waitMs in longArrayOf(900L, 1800L, 3000L)) {
+            for (waitMs in longArrayOf(250L, 700L, 1400L, 2500L)) {
                 delay(waitMs)
-                loc = withContext(Dispatchers.IO) { runCatching { PrivacyLeakTester.fetchExitLocation() }.getOrNull() }
+                loc = withContext(Dispatchers.IO) {
+                    runCatching { PrivacyLeakTester.fetchExitLocation(useLocalProxy = useLocalProxy) }.getOrNull()
+                }
                 if (loc != null) break
             }
             exitLocation = loc
@@ -1033,7 +1045,7 @@ fun NuvixApp(
         if (isRunningLeakTest) return
         isRunningLeakTest = true
         scope.launch(Dispatchers.IO) {
-            val report = PrivacyLeakTester.runFullLeakTest(vpnState == VpnState.CONNECTED)
+            val report = PrivacyLeakTester.runFullLeakTest(vpnState == VpnState.CONNECTED, useLocalProxy = !(isWgActive || isOvpnActive))
             withContext(Dispatchers.Main) {
                 leakReport = report
                 isRunningLeakTest = false

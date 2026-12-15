@@ -81,26 +81,67 @@ object PrivacyLeakTester {
         return body
     }
 
-    fun fetchExitLocation(): ExitLocation? {
-        return try {
-            val raw = fetchUrl("https://ipwho.is/", useTunnel = true, timeoutMs = 10000)
+    fun fetchExitLocation(useLocalProxy: Boolean = true): ExitLocation? {
+        // 1) ipwho.is
+        try {
+            val raw = fetchUrl("https://ipwho.is/", useTunnel = useLocalProxy, timeoutMs = 5000)
             val obj = JSONObject(raw)
-            if (!obj.optBoolean("success", true)) return null
-            val ip = obj.optString("ip", "")
-            val country = obj.optString("country", "Unknown")
-            val code = obj.optString("country_code", "")
-            ExitLocation(
-                ip = ip,
-                countryName = country,
-                countryCode = code,
-                flagEmoji = countryCodeToFlag(code)
-            )
+            if (obj.optBoolean("success", true)) {
+                val ip = obj.optString("ip", "")
+                val country = obj.optString("country", "")
+                val code = obj.optString("country_code", "")
+                if (ip.isNotBlank() && code.isNotBlank()) {
+                    return ExitLocation(
+                        ip = ip,
+                        countryName = country.ifBlank { code },
+                        countryCode = code,
+                        flagEmoji = countryCodeToFlag(code)
+                    )
+                }
+            }
         } catch (_: Exception) {
-            null
         }
+
+        // 2) ipapi.co fallback
+        try {
+            val raw = fetchUrl("https://ipapi.co/json/", useTunnel = useLocalProxy, timeoutMs = 5000)
+            val obj = JSONObject(raw)
+            val ip = obj.optString("ip", "")
+            val country = obj.optString("country_name", "")
+            val code = obj.optString("country_code", "")
+            if (ip.isNotBlank() && code.isNotBlank()) {
+                return ExitLocation(
+                    ip = ip,
+                    countryName = country.ifBlank { code },
+                    countryCode = code,
+                    flagEmoji = countryCodeToFlag(code)
+                )
+            }
+        } catch (_: Exception) {
+        }
+
+        // 3) api.ip.sb fallback
+        try {
+            val raw = fetchUrl("https://api.ip.sb/geoip", useTunnel = useLocalProxy, timeoutMs = 5000)
+            val obj = JSONObject(raw)
+            val ip = obj.optString("ip", "")
+            val country = obj.optString("country", "")
+            val code = obj.optString("country_code", "")
+            if (ip.isNotBlank() && code.isNotBlank()) {
+                return ExitLocation(
+                    ip = ip,
+                    countryName = country.ifBlank { code },
+                    countryCode = code,
+                    flagEmoji = countryCodeToFlag(code)
+                )
+            }
+        } catch (_: Exception) {
+        }
+
+        return null
     }
 
-    fun runFullLeakTest(isVpnConnected: Boolean): LeakTestReport {
+    fun runFullLeakTest(isVpnConnected: Boolean, useLocalProxy: Boolean = true): LeakTestReport {
         val now = System.currentTimeMillis()
         if (!isVpnConnected) {
             val directIp = try {
@@ -139,13 +180,13 @@ object PrivacyLeakTester {
         }
 
         val ipifyTunnelV4 = try {
-            JSONObject(fetchUrl("https://api4.ipify.org?format=json", useTunnel = true, timeoutMs = 8000))
+            JSONObject(fetchUrl("https://api4.ipify.org?format=json", useTunnel = useLocalProxy, timeoutMs = 8000))
                 .optString("ip", "")
         } catch (_: Exception) {
             ""
         }
 
-        val exitLoc = fetchExitLocation()
+        val exitLoc = fetchExitLocation(useLocalProxy = useLocalProxy)
         val ipwhoTunnelV4 = exitLoc?.ip ?: ""
         val tunnelIpv4 = ipifyTunnelV4.ifBlank { ipwhoTunnelV4 }
 
@@ -178,7 +219,7 @@ object PrivacyLeakTester {
             ""
         }
         val tunnelIpv6 = try {
-            JSONObject(fetchUrl("https://api6.ipify.org?format=json", useTunnel = true, timeoutMs = 5000))
+            JSONObject(fetchUrl("https://api6.ipify.org?format=json", useTunnel = useLocalProxy, timeoutMs = 5000))
                 .optString("ip", "")
         } catch (_: Exception) {
             ""
@@ -199,7 +240,7 @@ object PrivacyLeakTester {
 
         // 4. Real DNS Leak Detection: compare Direct ISP DNS Resolver vs Tunnel DNS Resolver
         val (ispDnsIp, _) = fetchDnsResolver(useTunnel = false)
-        val (tunnelDnsIp, tunnelDnsGeo) = fetchDnsResolver(useTunnel = true)
+        val (tunnelDnsIp, tunnelDnsGeo) = fetchDnsResolver(useTunnel = useLocalProxy)
         val dnsProvider = extractDnsProvider(tunnelDnsGeo)
 
         val (dnsStatus, dnsDetail) = when {
