@@ -4,10 +4,10 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import com.rayclient.v2ray.model.V2RayConfig
-import com.wireguard.android.backend.GoBackend
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.Config
-import com.wireguard.crypto.KeyPair
+import org.amnezia.awg.backend.GoBackend
+import org.amnezia.awg.backend.Tunnel
+import org.amnezia.awg.config.Config
+import org.amnezia.awg.crypto.KeyPair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -137,11 +137,7 @@ object WireGuardManager {
     }
 
     private fun sanitizeConfForGoBackend(rawConf: String): String {
-        val amneziaOnlyKeys = setOf(
-            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
-            "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
-            "reserved"
-        )
+        val amneziaOnlyKeys = setOf("reserved")
         var hasDns = false
         var hasAllowedIps = false
         var hasKeepalive = false
@@ -189,6 +185,48 @@ object WireGuardManager {
             }
         }
         return finalLines.joinToString("\n")
+    }
+
+    fun measurePing(config: V2RayConfig): Long {
+        val host = config.address.trim()
+        if (host.isBlank()) return -1L
+        return try {
+            val startResolve = System.currentTimeMillis()
+            val addr = java.net.InetAddress.getByName(host)
+            val ip = addr.hostAddress ?: host
+            val resolveMs = (System.currentTimeMillis() - startResolve).coerceAtLeast(1L)
+
+            // 1. Try native ICMP ping (works on Android for real RTT to WG/AWG endpoint)
+            try {
+                val proc = ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "2", ip)
+                    .redirectErrorStream(true)
+                    .start()
+                val output = proc.inputStream.bufferedReader().readText()
+                val exit = proc.waitFor()
+                if (exit == 0) {
+                    val m = Regex("time=([0-9]+(?:\\.[0-9]+)?)\\s*ms", RegexOption.IGNORE_CASE).find(output)
+                    val parsedMs = m?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.toLong()
+                    if (parsedMs != null && parsedMs > 0L) return parsedMs
+                    return resolveMs
+                }
+            } catch (_: Exception) {
+            }
+
+            // 2. Fallback: InetAddress.isReachable
+            val t0 = System.currentTimeMillis()
+            if (addr.isReachable(2000)) {
+                return (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            }
+
+            // 3. Fallback: For standard WG (non-AWG), try Xray outbound delay test
+            if (!config.protocol.equals("AWG", ignoreCase = true) && config.xrayJson.length > 10) {
+                val xrayDelay = libv2ray.Libv2ray.measureOutboundDelay(config.xrayJson, "https://www.gstatic.com/generate_204")
+                if (xrayDelay > 0L) return xrayDelay
+            }
+            -1L
+        } catch (_: Exception) {
+            -1L
+        }
     }
 
     fun start(context: Context, config: V2RayConfig) {

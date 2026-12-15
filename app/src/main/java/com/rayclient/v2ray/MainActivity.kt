@@ -815,6 +815,8 @@ fun NuvixApp(
                 try {
                     if (TelegramProxyHelper.isTelegramCapable(target)) {
                         TelegramProxyHelper.measurePing(target)
+                    } else if (WireGuardManager.isWireGuardProtocol(target.protocol)) {
+                        WireGuardManager.measurePing(target)
                     } else if (target.protocol.equals("OPENVPN", ignoreCase = true)) {
                         OpenVpnManager.measurePing(target.xrayJson, target.address, target.port, target.transport)
                     } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(target.protocol)) {
@@ -866,6 +868,8 @@ fun NuvixApp(
                                     try {
                                         if (TelegramProxyHelper.isTelegramCapable(cfg)) {
                                             TelegramProxyHelper.measurePing(cfg)
+                                        } else if (WireGuardManager.isWireGuardProtocol(cfg.protocol)) {
+                                            WireGuardManager.measurePing(cfg)
                                         } else if (cfg.protocol.equals("OPENVPN", ignoreCase = true)) {
                                             OpenVpnManager.measurePing(cfg.xrayJson, cfg.address, cfg.port, cfg.transport)
                                         } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(cfg.protocol)) {
