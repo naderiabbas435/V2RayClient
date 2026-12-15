@@ -154,8 +154,25 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onResume() {
+        super.onResume()
+        WireGuardManager.syncState(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         OpenVpnManager.init(this)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val sw = java.io.StringWriter()
+                throwable.printStackTrace(java.io.PrintWriter(sw))
+                getSharedPreferences("nuvix_crash", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("last_crash", sw.toString().take(4000))
+                    .apply()
+            }
+            prevHandler?.uncaughtException(thread, throwable)
+        }
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             pendingOpenUri.value = intent.data
         }
@@ -289,6 +306,11 @@ fun NuvixApp(
     var pingAllJob by remember { mutableStateOf<Job?>(null) }
     var isUpdatingSubs by remember { mutableStateOf(false) }
     var exitLocation by remember { mutableStateOf<ExitLocation?>(null) }
+    var lastCrashText by remember {
+        mutableStateOf(
+            context.getSharedPreferences("nuvix_crash", Context.MODE_PRIVATE).getString("last_crash", null)
+        )
+    }
     var leakReport by remember { mutableStateOf(LeakTestReport()) }
     var isRunningLeakTest by remember { mutableStateOf(false) }
 
@@ -297,8 +319,10 @@ fun NuvixApp(
     val xrayStats by V2RayVpnService.trafficStats.collectAsState()
     val xrayConnectedSinceMs by V2RayVpnService.connectedSinceMs.collectAsState()
     val lastConnectedAtMs by V2RayVpnService.lastConnectedAtMs.collectAsState()
-    val liveLatencyMs by V2RayVpnService.liveLatencyMs.collectAsState()
-    val connectionQuality by V2RayVpnService.connectionQuality.collectAsState()
+    val xrayLiveLatencyMs by V2RayVpnService.liveLatencyMs.collectAsState()
+    val xrayConnectionQuality by V2RayVpnService.connectionQuality.collectAsState()
+    var externalLiveLatencyMs by remember { mutableStateOf<Long?>(null) }
+    var externalConnectionQuality by remember { mutableStateOf(ConnectionQuality.IDLE) }
 
     val ovpnState by OpenVpnManager.vpnState.collectAsState()
     val ovpnStatusMsg by OpenVpnManager.statusMessage.collectAsState()
@@ -334,6 +358,52 @@ fun NuvixApp(
         isOvpnActive -> ovpnConnectedSinceMs
         else -> xrayConnectedSinceMs
     }
+    val liveLatencyMs = if (isWgActive || isOvpnActive) externalLiveLatencyMs else xrayLiveLatencyMs
+    val connectionQuality = if (isWgActive || isOvpnActive) externalConnectionQuality else xrayConnectionQuality
+
+    LaunchedEffect(vpnState, isWgActive, isOvpnActive) {
+        if (vpnState == VpnState.CONNECTED && (isWgActive || isOvpnActive)) {
+            externalConnectionQuality = ConnectionQuality.IDLE
+            delay(1000)
+            while (true) {
+                val rtt = withContext(Dispatchers.IO) {
+                    var result = -1L
+                    for (probeUrl in listOf("https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204")) {
+                        var conn: java.net.HttpURLConnection? = null
+                        try {
+                            val t0 = System.currentTimeMillis()
+                            conn = (java.net.URL(probeUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                connectTimeout = 3500
+                                readTimeout = 3500
+                                instanceFollowRedirects = false
+                                useCaches = false
+                            }
+                            val code = conn.responseCode
+                            if (code in 200..399) {
+                                result = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                break
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            runCatching { conn?.disconnect() }
+                        }
+                    }
+                    result
+                }
+                externalLiveLatencyMs = if (rtt > 0) rtt else null
+                externalConnectionQuality = when {
+                    rtt < 0L -> ConnectionQuality.POOR
+                    rtt < 350L -> ConnectionQuality.EXCELLENT
+                    rtt < 750L -> ConnectionQuality.GOOD
+                    else -> ConnectionQuality.UNSTABLE
+                }
+                delay(8000)
+            }
+        } else {
+            externalLiveLatencyMs = null
+            externalConnectionQuality = ConnectionQuality.IDLE
+        }
+    }
 
     LaunchedEffect(ovpnAuthRequired) {
         if (ovpnAuthRequired) {
@@ -351,8 +421,12 @@ fun NuvixApp(
 
     LaunchedEffect(vpnState, selectedId) {
         if (vpnState == VpnState.CONNECTED) {
-            delay(800)
-            val loc = withContext(Dispatchers.IO) { PrivacyLeakTester.fetchExitLocation() }
+            var loc: ExitLocation? = null
+            for (waitMs in longArrayOf(900L, 1800L, 3000L)) {
+                delay(waitMs)
+                loc = withContext(Dispatchers.IO) { runCatching { PrivacyLeakTester.fetchExitLocation() }.getOrNull() }
+                if (loc != null) break
+            }
             exitLocation = loc
         } else if (vpnState == VpnState.DISCONNECTED || vpnState == VpnState.ERROR) {
             exitLocation = null
@@ -810,7 +884,6 @@ fun NuvixApp(
         if (testingIds.contains(target.id)) return
         testingIds = testingIds + target.id
         scope.launch(Dispatchers.IO) {
-            Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
             val delayMs = withTimeoutOrNull(3000L) {
                 try {
                     if (TelegramProxyHelper.isTelegramCapable(target)) {
@@ -822,6 +895,7 @@ fun NuvixApp(
                     } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(target.protocol)) {
                         SingBoxManager.measurePing(context, target)
                     } else {
+                        Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
                         Libv2ray.measureOutboundDelay(target.xrayJson, "https://www.gstatic.com/generate_204")
                     }
                 } catch (_: Exception) {
@@ -857,7 +931,6 @@ fun NuvixApp(
         pingTotal = snapshot.size
 
         pingAllJob = scope.launch(Dispatchers.IO) {
-            Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
             val sem = Semaphore(10)
             try {
                 coroutineScope {
@@ -875,6 +948,7 @@ fun NuvixApp(
                                         } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(cfg.protocol)) {
                                             SingBoxManager.measurePing(context, cfg)
                                         } else {
+                                            Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
                                             Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
                                         }
                                     } catch (_: Exception) {
@@ -1333,6 +1407,38 @@ fun NuvixApp(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    lastCrashText?.let { crash ->
+        AlertDialog(
+            onDismissRequest = {
+                context.getSharedPreferences("nuvix_crash", Context.MODE_PRIVATE).edit().remove("last_crash").apply()
+                lastCrashText = null
+            },
+            title = { Text("Previous Crash Log", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    crash.take(1500),
+                    fontSize = 11.sp,
+                    modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("Crash Log", crash))
+                    context.getSharedPreferences("nuvix_crash", Context.MODE_PRIVATE).edit().remove("last_crash").apply()
+                    lastCrashText = null
+                    Toast.makeText(context, "Crash log copied", Toast.LENGTH_SHORT).show()
+                }) { Text("Copy & Dismiss") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    context.getSharedPreferences("nuvix_crash", Context.MODE_PRIVATE).edit().remove("last_crash").apply()
+                    lastCrashText = null
+                }) { Text("Dismiss") }
+            }
+        )
     }
 
     if (showCreateWgDialog) {

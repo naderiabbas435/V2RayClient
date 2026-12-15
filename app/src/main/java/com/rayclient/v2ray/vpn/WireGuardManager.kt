@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 object WireGuardManager {
     private const val TAG = "WireGuardManager"
@@ -44,6 +45,7 @@ object WireGuardManager {
     private var backend: GoBackend? = null
     private var activeTunnel: NuvixWgTunnel? = null
     private var statsJob: Job? = null
+    private val isTransitioning = AtomicBoolean(false)
 
     private class NuvixWgTunnel(
         private val tunnelName: String,
@@ -106,6 +108,31 @@ object WireGuardManager {
     private fun appendLog(msg: String) {
         val current = _logs.value
         _logs.value = (current + msg).takeLast(150)
+    }
+
+    fun syncState(context: Context) {
+        val gb = backend ?: return
+        val tunnel = activeTunnel ?: return
+        scope.launch {
+            runCatching {
+                val running = gb.runningTunnelNames
+                val isUp = running.contains(tunnel.name)
+                if (isUp && _vpnState.value != VpnState.CONNECTED) {
+                    _vpnState.value = VpnState.CONNECTED
+                    _statusMessage.value = "Connected (WireGuard)"
+                    if (_connectedSinceMs.value == 0L) {
+                        _connectedSinceMs.value = System.currentTimeMillis()
+                    }
+                    if (statsJob == null || statsJob?.isActive != true) {
+                        startStatsLoop(gb, tunnel)
+                    }
+                } else if (!isUp && _vpnState.value == VpnState.CONNECTED) {
+                    _vpnState.value = VpnState.DISCONNECTED
+                    _statusMessage.value = "Disconnected"
+                    _connectedSinceMs.value = 0L
+                }
+            }
+        }
     }
 
     fun generateKeyPair(): Pair<String, String> {
@@ -268,12 +295,13 @@ object WireGuardManager {
             val ip = addr.hostAddress ?: host
             val resolveMs = (System.currentTimeMillis() - startResolve).coerceAtLeast(1L)
 
-            // 1. Try native ICMP ping (works on Android for real RTT to WG/AWG endpoint)
+            // 1. Native ICMP ping (works on Android for real RTT to WG/AWG endpoint)
+            var proc: Process? = null
             try {
-                val proc = ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "2", ip)
+                proc = ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "2", ip)
                     .redirectErrorStream(true)
                     .start()
-                val output = proc.inputStream.bufferedReader().readText()
+                val output = proc.inputStream.bufferedReader().use { it.readText() }
                 val exit = proc.waitFor()
                 if (exit == 0) {
                     val m = Regex("time=([0-9]+(?:\\.[0-9]+)?)\\s*ms", RegexOption.IGNORE_CASE).find(output)
@@ -281,27 +309,37 @@ object WireGuardManager {
                     if (parsedMs != null && parsedMs > 0L) return parsedMs
                     return resolveMs
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { proc?.destroy() }
             }
 
             // 2. Fallback: InetAddress.isReachable
             val t0 = System.currentTimeMillis()
-            if (addr.isReachable(2000)) {
+            if (runCatching { addr.isReachable(1500) }.getOrDefault(false)) {
                 return (System.currentTimeMillis() - t0).coerceAtLeast(1L)
             }
 
-            // 3. Fallback: For standard WG (non-AWG), try Xray outbound delay test
-            if (!config.protocol.equals("AWG", ignoreCase = true) && config.xrayJson.length > 10) {
-                val xrayDelay = libv2ray.Libv2ray.measureOutboundDelay(config.xrayJson, "https://www.gstatic.com/generate_204")
-                if (xrayDelay > 0L) return xrayDelay
+            // 3. Fallback: TCP probe on 443/80 to measure RTT if ICMP is blocked
+            for (probePort in intArrayOf(443, 80)) {
+                val s = java.net.Socket()
+                try {
+                    val tStart = System.currentTimeMillis()
+                    s.connect(java.net.InetSocketAddress(ip, probePort), 1200)
+                    return (System.currentTimeMillis() - tStart).coerceAtLeast(1L)
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { s.close() }
+                }
             }
             -1L
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             -1L
         }
     }
 
     fun start(context: Context, config: V2RayConfig) {
+        if (!isTransitioning.compareAndSet(false, true)) return
         _vpnState.value = VpnState.CONNECTING
         _statusMessage.value = "Connecting (WireGuard)..."
         _connectedSinceMs.value = 0L
@@ -376,6 +414,8 @@ object WireGuardManager {
                 _statusMessage.value = "WG: $detail"
                 _connectedSinceMs.value = 0L
                 appendLog("WireGuard error: ${root::class.java.simpleName}: $detail")
+            } finally {
+                isTransitioning.set(false)
             }
         }
     }
