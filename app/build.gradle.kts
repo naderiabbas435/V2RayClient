@@ -67,6 +67,12 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
-    implementation("com.zaneschepke:amneziawg-android:2.3.7")
+    implementation("com.zaneschepke:amneziawg-android:1.3.0")
     implementation("com.github.nizwar:openvpn_library:ccd61bc39b")
+}
+
+configurations.all {
+    resolutionStrategy {
+        force("androidx.core:core-ktx:1.15.0", "androidx.core:core:1.15.0")
+    }
 }
