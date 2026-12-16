@@ -75,7 +75,12 @@ object WireGuardManager {
                                 p1Type.isInterface -> java.lang.reflect.Proxy.newProxyInstance(
                                     p1Type.classLoader,
                                     arrayOf(p1Type)
-                                ) { _, method, _ ->
+                                ) { proxy, method, args ->
+                                    when (method.name) {
+                                        "equals" -> return@newProxyInstance proxy === args?.firstOrNull()
+                                        "hashCode" -> return@newProxyInstance System.identityHashCode(proxy)
+                                        "toString" -> return@newProxyInstance "NuvixWgProxy"
+                                    }
                                     when (method.returnType) {
                                         Boolean::class.javaPrimitiveType -> false
                                         Int::class.javaPrimitiveType -> 0
@@ -258,6 +263,14 @@ object WireGuardManager {
                         value = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
                         if (value.isEmpty()) continue
                     }
+                    if (keyLower in setOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4")) {
+                        val num = value.toLongOrNull() ?: continue
+                        if (num < 0L) continue
+                    }
+                    if (keyLower == "mtu") {
+                        val m = value.toIntOrNull() ?: 1420
+                        value = m.coerceIn(1280, 1500).toString()
+                    }
                     if (keyLower == "dns") hasDns = true
                     interfaceLines.add("$rawKey = $value")
                 }
@@ -268,7 +281,12 @@ object WireGuardManager {
                         if (value.isEmpty()) continue
                         hasAllowedIps = true
                     }
-                    if (keyLower == "persistentkeepalive") hasKeepalive = true
+                    if (keyLower == "persistentkeepalive") {
+                        val ka = value.toIntOrNull() ?: 25
+                        if (ka <= 0) continue
+                        value = ka.toString()
+                        hasKeepalive = true
+                    }
                     peerLines.add("$rawKey = $value")
                 }
             }
@@ -362,10 +380,8 @@ object WireGuardManager {
                     val stdConf = sanitizeConfForGoBackend(config.rawUri.ifBlank { confText }, includeAmnezia = false)
                     Config.parse(ByteArrayInputStream(stdConf.toByteArray(StandardCharsets.UTF_8)))
                 }
-                val safeName = config.remark
-                    .replace(Regex("[^A-Za-z0-9_=+.-]"), "_")
-                    .take(15)
-                    .ifBlank { "nuvix_wg" }
+                val cleanId = config.id.replace(Regex("[^A-Za-z0-9]"), "").take(8).ifBlank { "0" }
+                val safeName = "nuvix_$cleanId"
 
                 val tunnel = NuvixWgTunnel(safeName) { st ->
                     when (st) {
@@ -393,7 +409,7 @@ object WireGuardManager {
                     if (_connectedSinceMs.value == 0L) {
                         _connectedSinceMs.value = System.currentTimeMillis()
                     }
-                    appendLog("WireGuard GoBackend UP (${gb.version})")
+                    appendLog("WireGuard GoBackend UP (${runCatching { gb.version }.getOrDefault("ready")})")
                     startStatsLoop(gb, tunnel)
                 } else {
                     _vpnState.value = VpnState.ERROR

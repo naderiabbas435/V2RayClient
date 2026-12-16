@@ -136,7 +136,14 @@ class ConfigRepository(context: Context) {
         prefs.edit().putString(KEY_CUSTOM_CATEGORIES, arr.toString()).apply()
     }
 
+    fun getLastConnectedAtMs(): Long = prefs.getLong(KEY_LAST_CONNECTED_AT_MS, 0L)
+
+    fun setLastConnectedAtMs(ts: Long) {
+        prefs.edit().putLong(KEY_LAST_CONNECTED_AT_MS, ts).apply()
+    }
+
     companion object {
+        private const val KEY_LAST_CONNECTED_AT_MS = "last_connected_at_ms"
         private const val KEY_CUSTOM_CATEGORIES = "custom_categories_json"
         private const val KEY_CONFIGS = "configs_json"
         private const val KEY_SUBS = "subscriptions_json"

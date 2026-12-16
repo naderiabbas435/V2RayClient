@@ -156,9 +156,14 @@ object TelegramProxyHelper {
     fun launchSystemChooser(context: Context, config: V2RayConfig): Boolean {
         return try {
             val tgUri = buildTelegramUri(config)
-            val target = Intent(Intent.ACTION_VIEW, Uri.parse(tgUri))
+            val target = Intent(Intent.ACTION_VIEW, Uri.parse(tgUri)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
             val chooser = Intent.createChooser(target, "Select Telegram App").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             context.startActivity(chooser)
             true

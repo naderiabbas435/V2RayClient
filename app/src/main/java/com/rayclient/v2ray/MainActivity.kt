@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -158,6 +159,8 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
             pendingOpenUri.value = null
             pendingOpenUri.value = intent.data
+            intent.data = null
+            intent.action = Intent.ACTION_MAIN
         }
     }
 
@@ -182,6 +185,8 @@ class MainActivity : ComponentActivity() {
         }
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             pendingOpenUri.value = intent.data
+            intent.data = null
+            intent.action = Intent.ACTION_MAIN
         }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -338,7 +343,12 @@ fun NuvixApp(
     val xrayStatusMsg by V2RayVpnService.statusMessage.collectAsState()
     val xrayStats by V2RayVpnService.trafficStats.collectAsState()
     val xrayConnectedSinceMs by V2RayVpnService.connectedSinceMs.collectAsState()
-    val lastConnectedAtMs by V2RayVpnService.lastConnectedAtMs.collectAsState()
+    var lastConnectedTimeMs by remember { mutableLongStateOf(repo.getLastConnectedAtMs()) }
+    var sessionTotalRxBytes by remember { mutableLongStateOf(0L) }
+    var sessionTotalTxBytes by remember { mutableLongStateOf(0L) }
+    var pendingFolderImportAction by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    var showFolderImportChoiceDialog by remember { mutableStateOf(false) }
+    var folderImportOnlyCurrent by remember { mutableStateOf(true) }
     val xrayLiveLatencyMs by V2RayVpnService.liveLatencyMs.collectAsState()
     val xrayConnectionQuality by V2RayVpnService.connectionQuality.collectAsState()
     var externalLiveLatencyMs by remember { mutableStateOf<Long?>(null) }
@@ -462,6 +472,28 @@ fun NuvixApp(
             exitLocation = loc
         } else if (vpnState == VpnState.DISCONNECTED || vpnState == VpnState.ERROR) {
             exitLocation = null
+        }
+    }
+
+    LaunchedEffect(vpnState) {
+        when (vpnState) {
+            VpnState.CONNECTING -> {
+                sessionTotalRxBytes = 0L
+                sessionTotalTxBytes = 0L
+            }
+            VpnState.CONNECTED -> {
+                val now = System.currentTimeMillis()
+                lastConnectedTimeMs = now
+                repo.setLastConnectedAtMs(now)
+            }
+            else -> Unit
+        }
+    }
+
+    LaunchedEffect(vpnState, trafficStats) {
+        if (vpnState == VpnState.CONNECTED) {
+            sessionTotalRxBytes = trafficStats.rxBytes
+            sessionTotalTxBytes = trafficStats.txBytes
         }
     }
 
@@ -643,8 +675,32 @@ fun NuvixApp(
         }
     }
 
-    fun importText(text: String, fileName: String = "") {
-        val parsed = V2RayConfigParser.parseMultiple(text, fileName)
+    fun applyFolderMembership(list: List<V2RayConfig>, targetFolder: String?, onlyCurrentFolder: Boolean): List<V2RayConfig> {
+        if (targetFolder.isNullOrBlank()) return list
+        return list.map { cfg ->
+            cfg.copy(
+                categories = cfg.categories + targetFolder,
+                inAll = !onlyCurrentFolder
+            )
+        }
+    }
+
+    fun dispatchFolderAwareImport(action: (onlyCurrentFolder: Boolean) -> Unit) {
+        if (currentTab == NavTab.SERVERS && customCategories.contains(protocolFilter)) {
+            folderImportOnlyCurrent = true
+            pendingFolderImportAction = action
+            showFolderImportChoiceDialog = true
+        } else {
+            action(false)
+        }
+    }
+
+    fun importText(text: String, fileName: String = "", targetFolder: String? = null, onlyCurrentFolder: Boolean = false) {
+        val parsed = applyFolderMembership(
+            V2RayConfigParser.parseMultiple(text, fileName),
+            targetFolder,
+            onlyCurrentFolder
+        )
         if (parsed.isEmpty()) {
             Toast.makeText(context, "No valid config found", Toast.LENGTH_SHORT).show()
             return
@@ -659,18 +715,19 @@ fun NuvixApp(
         Toast.makeText(context, "Imported ${parsed.size} server(s)", Toast.LENGTH_SHORT).show()
     }
 
-    fun importBytes(bytes: ByteArray, fileName: String = "") {
+    fun importBytes(bytes: ByteArray, fileName: String = "", targetFolder: String? = null, onlyCurrentFolder: Boolean = false) {
         if (NpvContainerParser.isNpvFile(fileName, bytes)) {
             when (val res = NpvContainerParser.inspect(context, bytes, fileName)) {
                 is NpvInspectResult.Open -> {
-                    val updated = configs + res.configs
+                    val prepared = applyFolderMembership(res.configs, targetFolder, onlyCurrentFolder)
+                    val updated = configs + prepared
                     configs = updated
                     repo.saveConfigs(updated)
                     if (selectedId == null) {
-                        selectedId = res.configs.first().id
+                        selectedId = prepared.first().id
                         repo.setSelectedId(selectedId)
                     }
-                    Toast.makeText(context, "Imported ${res.configs.size} NPV server(s)", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Imported ${prepared.size} NPV server(s)", Toast.LENGTH_SHORT).show()
                 }
                 is NpvInspectResult.NeedsPassword -> {
                     npvPasswordBytes = bytes
@@ -688,7 +745,7 @@ fun NuvixApp(
             return
         }
         val text = bytes.toString(Charsets.UTF_8)
-        importText(text, fileName)
+        importText(text, fileName, targetFolder, onlyCurrentFolder)
     }
 
     fun resolveDisplayName(uri: android.net.Uri): String {
@@ -726,7 +783,12 @@ fun NuvixApp(
                 val bytes = context.contentResolver.openInputStream(uri)
                     ?.use { it.readBytes() } ?: ByteArray(0)
                 val name = resolveDisplayName(uri)
-                importBytes(bytes, name)
+                val activeFolder = if (currentTab == NavTab.SERVERS && customCategories.contains(protocolFilter)) protocolFilter else null
+                if (activeFolder != null) {
+                    dispatchFolderAwareImport { onlyCurr -> importBytes(bytes, name, activeFolder, onlyCurr) }
+                } else {
+                    importBytes(bytes, name)
+                }
             } catch (e: Exception) {
                 Toast.makeText(context, "Failed to read file: ${e.message}", Toast.LENGTH_SHORT).show()
             }
@@ -767,10 +829,15 @@ fun NuvixApp(
             Toast.makeText(context, "Subscription URL detected", Toast.LENGTH_SHORT).show()
             return
         }
-        importText(combinedText)
+        val activeFolder = if (currentTab == NavTab.SERVERS && customCategories.contains(protocolFilter)) protocolFilter else null
+        if (activeFolder != null) {
+            dispatchFolderAwareImport { onlyCurr -> importText(combinedText, "", activeFolder, onlyCurr) }
+        } else {
+            importText(combinedText)
+        }
     }
 
-    fun addSubscription(name: String, url: String) {
+    fun addSubscription(name: String, url: String, targetFolder: String? = null, onlyCurrentFolder: Boolean = false) {
         if (url.isBlank()) return
         if (TelegramProxyHelper.isTelegramProxyLink(url)) {
             importText(url)
@@ -783,7 +850,11 @@ fun NuvixApp(
         )
         scope.launch(Dispatchers.IO) {
             try {
-                val fetched = SubscriptionFetcher.fetchConfigs(sub.url, sub.id)
+                val fetched = applyFolderMembership(
+                    SubscriptionFetcher.fetchConfigs(sub.url, sub.id),
+                    targetFolder,
+                    onlyCurrentFolder
+                )
                 withContext(Dispatchers.Main) {
                     if (fetched.isEmpty()) {
                         Toast.makeText(context, "No configs found in subscription", Toast.LENGTH_SHORT).show()
@@ -884,12 +955,12 @@ fun NuvixApp(
 
     fun testAllPings(targetProtocol: String = "ALL") {
         val snapshot = when (targetProtocol) {
-            "ALL" -> configs
+            "ALL" -> configs.filter { it.inAll }
             "FAVORITES" -> configs.filter { it.isFavorite }
             else -> if (customCategories.contains(targetProtocol)) {
                 configs.filter { it.categories.contains(targetProtocol) }
             } else {
-                configs.filter { it.protocol == targetProtocol }
+                configs.filter { it.inAll && it.protocol == targetProtocol }
             }
         }
         if (snapshot.isEmpty()) return
@@ -1078,9 +1149,9 @@ fun NuvixApp(
                 configs.asSequence()
                     .filter { cfg ->
                         val catMatch = when (protocolFilter) {
-                            "ALL" -> true
+                            "ALL" -> cfg.inAll
                             "FAVORITES" -> cfg.isFavorite
-                            else -> if (customCategories.contains(protocolFilter)) cfg.categories.contains(protocolFilter) else cfg.protocol == protocolFilter
+                            else -> if (customCategories.contains(protocolFilter)) cfg.categories.contains(protocolFilter) else (cfg.inAll && cfg.protocol == protocolFilter)
                         }
                         catMatch &&
                             (searchQuery.isBlank() ||
@@ -1096,9 +1167,9 @@ fun NuvixApp(
                 configs.asSequence()
                     .filter { cfg ->
                         val catMatch = when (protocolFilter) {
-                            "ALL" -> true
+                            "ALL" -> cfg.inAll
                             "FAVORITES" -> cfg.isFavorite
-                            else -> if (customCategories.contains(protocolFilter)) cfg.categories.contains(protocolFilter) else cfg.protocol == protocolFilter
+                            else -> if (customCategories.contains(protocolFilter)) cfg.categories.contains(protocolFilter) else (cfg.inAll && cfg.protocol == protocolFilter)
                         }
                         catMatch && cfg.latencyMs != null && cfg.latencyMs < 0
                     }
@@ -1142,6 +1213,33 @@ fun NuvixApp(
                                 contentDescription = "Select All",
                                 tint = if (allVisibleSelected) MaterialTheme.colorScheme.primary else LocalContentColor.current
                             )
+                        }
+                        if (customCategories.contains(protocolFilter)) {
+                            IconButton(
+                                enabled = multiSelectIds.isNotEmpty(),
+                                onClick = {
+                                    var promoted = 0
+                                    val updated = configs.map { cfg ->
+                                        if (multiSelectIds.contains(cfg.id) && !cfg.inAll) {
+                                            promoted++
+                                            cfg.copy(inAll = true)
+                                        } else cfg
+                                    }
+                                    configs = updated
+                                    repo.saveConfigs(updated)
+                                    Toast.makeText(
+                                        context,
+                                        if (promoted > 0) "Added $promoted config(s) to All" else "Selected configs are already in All",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.LibraryAdd,
+                                    contentDescription = "Add to All",
+                                    tint = if (multiSelectIds.isNotEmpty()) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.38f)
+                                )
+                            }
                         }
                         IconButton(
                             enabled = multiSelectIds.isNotEmpty(),
@@ -1377,7 +1475,9 @@ fun NuvixApp(
                     exitLocation = exitLocation,
                     stats = trafficStats,
                     elapsedSeconds = elapsedSeconds,
-                    lastConnectedAtMs = lastConnectedAtMs,
+                    lastConnectedAtMs = lastConnectedTimeMs,
+                    sessionTotalRxBytes = sessionTotalRxBytes,
+                    sessionTotalTxBytes = sessionTotalTxBytes,
                     liveLatencyMs = liveLatencyMs,
                     connectionQuality = connectionQuality,
                     isTestingPing = isTestingPing,
@@ -1660,6 +1760,74 @@ fun NuvixApp(
         }
     }
 
+    if (showFolderImportChoiceDialog && pendingFolderImportAction != null) {
+        AlertDialog(
+            onDismissRequest = {
+                showFolderImportChoiceDialog = false
+                pendingFolderImportAction = null
+            },
+            title = { Text("Add Configs", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Where should new configs be added?",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { folderImportOnlyCurrent = true }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = folderImportOnlyCurrent, onClick = { folderImportOnlyCurrent = true })
+                        Spacer(Modifier.width(6.dp))
+                        Column {
+                            Text("Current Folder Only", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Only visible inside \"$protocolFilter\"", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { folderImportOnlyCurrent = false }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = !folderImportOnlyCurrent, onClick = { folderImportOnlyCurrent = false })
+                        Spacer(Modifier.width(6.dp))
+                        Column {
+                            Text("All Folders", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Add to All, protocol tabs, and \"$protocolFilter\"", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val act = pendingFolderImportAction
+                    val onlyCurr = folderImportOnlyCurrent
+                    showFolderImportChoiceDialog = false
+                    pendingFolderImportAction = null
+                    act?.invoke(onlyCurr)
+                }) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showFolderImportChoiceDialog = false
+                    pendingFolderImportAction = null
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showCreateCategoryDialog) {
         val reservedNames = remember(configs) {
             (listOf("ALL", "FAVORITES") + configs.map { it.protocol.uppercase() }).toSet()
@@ -1717,7 +1885,10 @@ fun NuvixApp(
                         customCategories = updatedCats
                         repo.saveCustomCategories(updatedCats)
                         val updatedConfigs = configs.map { cfg ->
-                            if (cfg.categories.contains(cat)) cfg.copy(categories = cfg.categories - cat) else cfg
+                            if (cfg.categories.contains(cat)) {
+                                val nextCats = cfg.categories - cat
+                                cfg.copy(categories = nextCats, inAll = cfg.inAll || nextCats.isEmpty())
+                            } else cfg
                         }
                         configs = updatedConfigs
                         repo.saveConfigs(updatedConfigs)
@@ -1951,8 +2122,14 @@ fun NuvixApp(
             },
             confirmButton = {
                 Button(onClick = {
-                    importText(textInput)
+                    val txt = textInput
                     showAddDialog = false
+                    val activeFolder = if (currentTab == NavTab.SERVERS && customCategories.contains(protocolFilter)) protocolFilter else null
+                    if (activeFolder != null) {
+                        dispatchFolderAwareImport { onlyCurr -> importText(txt, "", activeFolder, onlyCurr) }
+                    } else {
+                        importText(txt)
+                    }
                 }) {
                     Text("Import")
                 }
@@ -2038,7 +2215,14 @@ fun NuvixApp(
                 Button(
                     enabled = !isUpdatingSubs && subUrl.isNotBlank(),
                     onClick = {
-                        addSubscription(subName, subUrl)
+                        val sName = subName
+                    val sUrl = subUrl
+                    val activeFolder = if (currentTab == NavTab.SERVERS && customCategories.contains(protocolFilter)) protocolFilter else null
+                    if (activeFolder != null) {
+                        dispatchFolderAwareImport { onlyCurr -> addSubscription(sName, sUrl, activeFolder, onlyCurr) }
+                    } else {
+                        addSubscription(sName, sUrl)
+                    }
                         subName = ""
                         subUrl = ""
                     }
@@ -2086,6 +2270,8 @@ fun DashboardScreen(
     stats: TrafficStats,
     elapsedSeconds: Long,
     lastConnectedAtMs: Long,
+    sessionTotalRxBytes: Long,
+    sessionTotalTxBytes: Long,
     liveLatencyMs: Long?,
     connectionQuality: ConnectionQuality,
     isTestingPing: Boolean,
@@ -2331,14 +2517,18 @@ fun DashboardScreen(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                if (lastConnectedAtMs > 0L && !isConnected) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Last connection: ${formatTimeShort(lastConnectedAtMs)}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                    )
+                Spacer(Modifier.height(4.dp))
+                val lastConnText = if (lastConnectedAtMs > 0L) {
+                    "Last Connected: ${formatHourMinute(lastConnectedAtMs)}"
+                } else {
+                    "Last Connected: Not Connected"
                 }
+                Text(
+                    text = lastConnText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
             }
         }
 
@@ -2475,6 +2665,28 @@ fun DashboardScreen(
                 },
                 icon = Icons.Rounded.Speed,
                 accent = Color(0xFFA78BFA),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            MetricCard(
+                title = "Total Download",
+                value = formatBytes(sessionTotalRxBytes),
+                icon = Icons.Rounded.ArrowDownward,
+                accent = Color(0xFF10B981),
+                modifier = Modifier.weight(1f)
+            )
+            MetricCard(
+                title = "Total Upload",
+                value = formatBytes(sessionTotalTxBytes),
+                icon = Icons.Rounded.ArrowUpward,
+                accent = Color(0xFF38BDF8),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -2850,8 +3062,11 @@ fun ServersScreen(
             }
         }
     } else {
+        val allCount = remember(configs) {
+            configs.count { it.inAll }
+        }
         val protoCounts = remember(configs) {
-            configs.groupingBy { it.protocol }.eachCount()
+            configs.filter { it.inAll }.groupingBy { it.protocol }.eachCount()
         }
         val favCount = remember(configs) {
             configs.count { it.isFavorite }
@@ -2866,12 +3081,12 @@ fun ServersScreen(
             configs
                 .filter { cfg ->
                     val catMatch = when (protocolFilter) {
-                        "ALL" -> true
+                        "ALL" -> cfg.inAll
                         "FAVORITES" -> cfg.isFavorite
                         else -> if (customCategories.contains(protocolFilter)) {
                             cfg.categories.contains(protocolFilter)
                         } else {
-                            cfg.protocol == protocolFilter
+                            cfg.inAll && cfg.protocol == protocolFilter
                         }
                     }
                     catMatch &&
@@ -2937,7 +3152,7 @@ fun ServersScreen(
                 availableProtocols.forEach { proto ->
                     val isCustom = customCategories.contains(proto)
                     val label = when {
-                        proto == "ALL" -> "All (${configs.size})"
+                        proto == "ALL" -> "All ($allCount)"
                         proto == "FAVORITES" -> "Favorites ($favCount)"
                         isCustom -> "$proto (${configs.count { it.categories.contains(proto) }})"
                         else -> "$proto (${protoCounts[proto] ?: 0})"
@@ -2962,11 +3177,31 @@ fun ServersScreen(
                         label = { Text(label, fontSize = 12.sp) }
                     )
                 }
-                AssistChip(
+                Surface(
                     onClick = onCreateCategoryClick,
-                    leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    label = { Text("+ Category", fontSize = 12.sp) }
-                )
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = "New Folder",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "New Folder",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
 
             if (isTestingPing) {
@@ -3521,6 +3756,14 @@ fun formatDuration(seconds: Long): String {
     val mins = (seconds % 3600) / 60
     val secs = seconds % 60
     return String.format("%02d:%02d:%02d", hrs, mins, secs)
+}
+
+fun formatHourMinute(tsMs: Long): String {
+    return try {
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(tsMs))
+    } catch (_: Exception) {
+        "--:--"
+    }
 }
 
 fun formatTimeShort(timestampMs: Long): String {

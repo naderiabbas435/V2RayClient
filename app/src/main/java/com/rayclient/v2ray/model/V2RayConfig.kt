@@ -18,7 +18,8 @@ data class V2RayConfig(
     val subscriptionId: String? = null,
     val containerType: String = "",
     val isFavorite: Boolean = false,
-    val categories: Set<String> = emptySet()
+    val categories: Set<String> = emptySet(),
+    val inAll: Boolean = true
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -35,6 +36,7 @@ data class V2RayConfig(
         if (containerType.isNotBlank()) put("containerType", containerType)
         if (isFavorite) put("isFavorite", true)
         if (categories.isNotEmpty()) put("categories", JSONArray(categories.toList()))
+        if (!inAll) put("inAll", false)
     }
 
     companion object {
@@ -58,7 +60,8 @@ data class V2RayConfig(
                 else (0 until arr.length()).mapNotNull { i ->
                     arr.optString(i).takeIf { it.isNotBlank() }
                 }.toSet()
-            }
+            },
+            inAll = obj.optBoolean("inAll", true)
         )
 
         fun listToJson(list: List<V2RayConfig>): String {
