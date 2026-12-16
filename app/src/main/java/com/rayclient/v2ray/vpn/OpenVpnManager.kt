@@ -41,7 +41,12 @@ object OpenVpnManager {
     private val stateListener: VpnStatus.StateListener = java.lang.reflect.Proxy.newProxyInstance(
         VpnStatus.StateListener::class.java.classLoader,
         arrayOf(VpnStatus.StateListener::class.java)
-    ) { _, method, args ->
+    ) { proxy, method, args ->
+        when (method.name) {
+            "equals" -> return@newProxyInstance proxy === args?.firstOrNull()
+            "hashCode" -> return@newProxyInstance System.identityHashCode(proxy)
+            "toString" -> return@newProxyInstance "NuvixOpenVpnStateListener"
+        }
         if (method.name == "updateState" && args != null && args.size >= 4) {
             val state = args[0] as? String
             val logmessage = args[1] as? String
@@ -124,10 +129,13 @@ object OpenVpnManager {
         appContext = context.applicationContext
 
         if (!listenersRegistered) {
-            VpnStatus.addStateListener(stateListener)
-            VpnStatus.addLogListener(logListener)
-            VpnStatus.addByteCountListener(byteListener)
-            listenersRegistered = true
+            try {
+                VpnStatus.addStateListener(stateListener)
+                VpnStatus.addLogListener(logListener)
+                VpnStatus.addByteCountListener(byteListener)
+                listenersRegistered = true
+            } catch (_: Throwable) {
+            }
         }
     }
 

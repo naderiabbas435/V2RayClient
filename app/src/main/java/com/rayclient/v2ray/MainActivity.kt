@@ -149,13 +149,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            pendingOpenUri.value = null
             pendingOpenUri.value = intent.data
         }
-    }
-
-    override fun onDestroy() {
-        OpenVpnManager.release()
-        super.onDestroy()
     }
 
     override fun onResume() {
@@ -765,9 +761,11 @@ fun NuvixApp(
     LaunchedEffect(pendingOpenUri) {
         val uri = pendingOpenUri ?: return@LaunchedEffect
         try {
-            val bytes = context.contentResolver.openInputStream(uri)
-                ?.use { it.readBytes() } ?: ByteArray(0)
-            val name = resolveDisplayName(uri)
+            val (bytes, name) = withContext(Dispatchers.IO) {
+                val data = context.contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() } ?: ByteArray(0)
+                data to resolveDisplayName(uri)
+            }
             importBytes(bytes, name)
             currentTab = NavTab.SERVERS
         } catch (e: Exception) {
