@@ -51,7 +51,11 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
@@ -107,6 +111,9 @@ import com.rayclient.v2ray.parser.NpvInspectResult
 import com.rayclient.v2ray.parser.V2RayConfigParser
 import com.rayclient.v2ray.ui.ConfigEditorScreen
 import com.rayclient.v2ray.vpn.ConnectionQuality
+import com.rayclient.v2ray.vpn.EngineResolution
+import com.rayclient.v2ray.vpn.EngineRouter
+import com.rayclient.v2ray.vpn.ResolvedEngine
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
@@ -305,6 +312,12 @@ fun NuvixApp(
     var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDeleteLabel by remember { mutableStateOf("") }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var customCategories by remember { mutableStateOf(repo.loadCustomCategories()) }
+    var showCreateCategoryDialog by remember { mutableStateOf(false) }
+    var newCategoryName by remember { mutableStateOf("") }
+    var categoryToDelete by remember { mutableStateOf<String?>(null) }
+    var categoryAssignTargets by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showAssignCategoryDialog by remember { mutableStateOf(false) }
 
     var isTestingPing by remember { mutableStateOf(false) }
     var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -492,170 +505,100 @@ fun NuvixApp(
         }
     }
 
+    fun stopOtherEnginesExcept(keep: ResolvedEngine) {
+        if (keep != ResolvedEngine.WIREGUARD && (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING)) {
+            runCatching { WireGuardManager.stop(context) }
+        }
+        if (keep != ResolvedEngine.OPENVPN && (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING)) {
+            runCatching { OpenVpnManager.stop(context) }
+        }
+        if (keep != ResolvedEngine.XRAY && keep != ResolvedEngine.SINGBOX && keep != ResolvedEngine.NPV &&
+            (xrayState == VpnState.CONNECTED || xrayState == VpnState.CONNECTING)
+        ) {
+            runCatching {
+                context.startService(Intent(context, V2RayVpnService::class.java).apply {
+                    action = V2RayVpnService.ACTION_DISCONNECT
+                })
+            }
+        }
+    }
+
     fun startSelectedEngine(config: V2RayConfig, overrideUser: String = "", overridePass: String = "") {
-        val isTgProxy = TelegramProxyHelper.isTelegramProxy(config)
-        val isTgCapable = TelegramProxyHelper.isTelegramCapable(config)
-        if (isTgProxy || (engineMode == EngineMode.TELEGRAM && isTgCapable)) {
-            if (!TelegramProxyHelper.launchSystemChooser(context, config)) {
-                Toast.makeText(context, "No Telegram app found on this device", Toast.LENGTH_SHORT).show()
+        val resolution = EngineRouter.resolve(config, engineMode)
+        if (resolution is EngineResolution.Incompatible) {
+            scope.launch {
+                val res = snackbarHostState.showSnackbar(
+                    message = resolution.reason,
+                    actionLabel = "Use Auto",
+                    duration = SnackbarDuration.Long
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    engineMode = EngineMode.AUTO
+                    repo.setEngineMode(EngineMode.AUTO)
+                    startSelectedEngine(config, overrideUser, overridePass)
+                }
             }
             return
-        }
-        val isOvpn = config.protocol.equals("OPENVPN", ignoreCase = true)
-        val isSingBoxNative = SingBoxConfigBuilder.isSingBoxNativeProtocol(config.protocol)
-        when (engineMode) {
-            EngineMode.XRAY -> if (isOvpn || isSingBoxNative) {
-                scope.launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to Xray. Switch to Auto to connect ${config.protocol}.",
-                        actionLabel = "Use Auto",
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        engineMode = EngineMode.AUTO
-                        repo.setEngineMode(EngineMode.AUTO)
-                        startSelectedEngine(config, overrideUser, overridePass)
-                    }
-                }
-                return
-            }
-            EngineMode.SINGBOX -> if (isOvpn) {
-                scope.launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to sing-box. Switch to Auto to connect OpenVPN.",
-                        actionLabel = "Use Auto",
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        engineMode = EngineMode.AUTO
-                        repo.setEngineMode(EngineMode.AUTO)
-                        startSelectedEngine(config, overrideUser, overridePass)
-                    }
-                }
-                return
-            }
-            EngineMode.OPENVPN -> if (!isOvpn) {
-                scope.launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to OpenVPN. Switch to Auto to connect ${config.protocol}.",
-                        actionLabel = "Use Auto",
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        engineMode = EngineMode.AUTO
-                        repo.setEngineMode(EngineMode.AUTO)
-                        startSelectedEngine(config, overrideUser, overridePass)
-                    }
-                }
-                return
-            }
-            EngineMode.TELEGRAM -> if (!isTgCapable) {
-                scope.launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to Telegram Proxy. Select an MTProto or SOCKS5 proxy, or switch to Auto.",
-                        actionLabel = "Use Auto",
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        engineMode = EngineMode.AUTO
-                        repo.setEngineMode(EngineMode.AUTO)
-                        startSelectedEngine(config, overrideUser, overridePass)
-                    }
-                }
-                return
-            }
-            EngineMode.WIREGUARD -> if (!WireGuardManager.isWireGuardProtocol(config.protocol)) {
-                scope.launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to WireGuard. Switch to Auto to connect ${config.protocol}.",
-                        actionLabel = "Use Auto",
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        engineMode = EngineMode.AUTO
-                        repo.setEngineMode(EngineMode.AUTO)
-                        startSelectedEngine(config, overrideUser, overridePass)
-                    }
-                }
-                return
-            }
-            EngineMode.NPV -> if (!config.containerType.equals("NPV", ignoreCase = true)) {
-                scope.launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = "Engine locked to NPV Tunnel. Switch to Auto to connect ${config.protocol}.",
-                        actionLabel = "Use Auto",
-                        duration = SnackbarDuration.Long
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        engineMode = EngineMode.AUTO
-                        repo.setEngineMode(EngineMode.AUTO)
-                        startSelectedEngine(config, overrideUser, overridePass)
-                    }
-                }
-                return
-            }
-            EngineMode.AUTO -> Unit
         }
 
-        val isWg = WireGuardManager.isWireGuardProtocol(config.protocol)
-        val useNativeWg = isWg && (engineMode == EngineMode.WIREGUARD || engineMode == EngineMode.AUTO)
-        if (useNativeWg) {
-            if (xrayState == VpnState.CONNECTED || xrayState == VpnState.CONNECTING) {
-                context.startService(Intent(context, V2RayVpnService::class.java).apply {
-                    action = V2RayVpnService.ACTION_DISCONNECT
-                })
+        val targetEngine = (resolution as EngineResolution.Ready).engine
+        when (targetEngine) {
+            ResolvedEngine.TELEGRAM -> {
+                if (!TelegramProxyHelper.launchSystemChooser(context, config)) {
+                    Toast.makeText(context, "No Telegram app found on this device", Toast.LENGTH_SHORT).show()
+                }
             }
-            if (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING) {
-                OpenVpnManager.stop(context)
+            ResolvedEngine.WIREGUARD -> {
+                stopOtherEnginesExcept(ResolvedEngine.WIREGUARD)
+                runCatching { WireGuardManager.start(context, config) }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "WireGuard error", Toast.LENGTH_LONG).show()
+                }
             }
-            WireGuardManager.start(context, config)
-            return
-        }
-        if (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING) {
-            WireGuardManager.stop(context)
-        }
-        if (isOvpn) {
-            if (xrayState == VpnState.CONNECTED || xrayState == VpnState.CONNECTING) {
-                context.startService(Intent(context, V2RayVpnService::class.java).apply {
-                    action = V2RayVpnService.ACTION_DISCONNECT
-                })
+            ResolvedEngine.OPENVPN -> {
+                stopOtherEnginesExcept(ResolvedEngine.OPENVPN)
+                val (savedUser, savedPass) = repo.getOpenVpnCreds(config.id)
+                val u = overrideUser.ifBlank { savedUser }
+                val p = overridePass.ifBlank { savedPass }
+                val res = runCatching {
+                    OpenVpnManager.start(context, config.remark, config.xrayJson, u, p)
+                }.getOrElse { Result.failure(it) }
+                res.onFailure { err ->
+                    if (err.message?.startsWith("AUTH_REQUIRED:") == true) {
+                        ovpnAuthUser = u
+                        ovpnAuthPass = p
+                        ovpnAuthError = err.message?.removePrefix("AUTH_REQUIRED:")
+                        ovpnAuthTarget = config
+                    } else {
+                        Toast.makeText(context, err.message ?: "OpenVPN error", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
-            val (savedUser, savedPass) = repo.getOpenVpnCreds(config.id)
-            val u = overrideUser.ifBlank { savedUser }
-            val p = overridePass.ifBlank { savedPass }
-            val res = OpenVpnManager.start(context, config.remark, config.xrayJson, u, p)
-            res.onFailure { err ->
-                if (err.message?.startsWith("AUTH_REQUIRED:") == true) {
-                    ovpnAuthUser = u
-                    ovpnAuthPass = p
-                    ovpnAuthError = err.message?.removePrefix("AUTH_REQUIRED:")
-                    ovpnAuthTarget = config
+            ResolvedEngine.SINGBOX, ResolvedEngine.XRAY, ResolvedEngine.NPV -> {
+                stopOtherEnginesExcept(targetEngine)
+                val useSingBox = targetEngine == ResolvedEngine.SINGBOX ||
+                    (targetEngine == ResolvedEngine.NPV && SingBoxConfigBuilder.isSingBoxNativeProtocol(config.protocol))
+                val payload = if (useSingBox) {
+                    try {
+                        SingBoxConfigBuilder.build(config)
+                    } catch (e: Exception) {
+                        Toast.makeText(context, e.message ?: "Failed to build sing-box config", Toast.LENGTH_LONG).show()
+                        return
+                    }
                 } else {
-                    Toast.makeText(context, err.message ?: "OpenVPN error", Toast.LENGTH_LONG).show()
+                    config.xrayJson
+                }
+                runCatching {
+                    val intent = Intent(context, V2RayVpnService::class.java).apply {
+                        action = V2RayVpnService.ACTION_CONNECT
+                        putExtra(V2RayVpnService.EXTRA_XRAY_JSON, payload)
+                        putExtra(V2RayVpnService.EXTRA_REMARK, config.remark)
+                        putExtra(V2RayVpnService.EXTRA_ENGINE, if (useSingBox) "singbox" else "xray")
+                    }
+                    ContextCompat.startForegroundService(context, intent)
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Failed to start ${targetEngine.coreName}", Toast.LENGTH_LONG).show()
                 }
             }
-        } else {
-            if (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING) {
-                OpenVpnManager.stop(context)
-            }
-            val useSingBox = (engineMode == EngineMode.SINGBOX) || isSingBoxNative
-            val payload = if (useSingBox) {
-                try {
-                    SingBoxConfigBuilder.build(config)
-                } catch (e: Exception) {
-                    Toast.makeText(context, e.message ?: "Failed to build sing-box config", Toast.LENGTH_LONG).show()
-                    return
-                }
-            } else {
-                config.xrayJson
-            }
-            val intent = Intent(context, V2RayVpnService::class.java).apply {
-                action = V2RayVpnService.ACTION_CONNECT
-                putExtra(V2RayVpnService.EXTRA_XRAY_JSON, payload)
-                putExtra(V2RayVpnService.EXTRA_REMARK, config.remark)
-                putExtra(V2RayVpnService.EXTRA_ENGINE, if (useSingBox) "singbox" else "xray")
-            }
-            ContextCompat.startForegroundService(context, intent)
         }
     }
 
@@ -940,7 +883,15 @@ fun NuvixApp(
     }
 
     fun testAllPings(targetProtocol: String = "ALL") {
-        val snapshot = if (targetProtocol == "ALL") configs else configs.filter { it.protocol == targetProtocol }
+        val snapshot = when (targetProtocol) {
+            "ALL" -> configs
+            "FAVORITES" -> configs.filter { it.isFavorite }
+            else -> if (customCategories.contains(targetProtocol)) {
+                configs.filter { it.categories.contains(targetProtocol) }
+            } else {
+                configs.filter { it.protocol == targetProtocol }
+            }
+        }
         if (snapshot.isEmpty()) return
         if (isTestingPing) {
             cancelPingAll()
@@ -1123,10 +1074,15 @@ fun NuvixApp(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            val visibleFilteredIds = remember(configs, searchQuery, protocolFilter) {
+            val visibleFilteredIds = remember(configs, searchQuery, protocolFilter, customCategories) {
                 configs.asSequence()
                     .filter { cfg ->
-                        (protocolFilter == "ALL" || cfg.protocol == protocolFilter) &&
+                        val catMatch = when (protocolFilter) {
+                            "ALL" -> true
+                            "FAVORITES" -> cfg.isFavorite
+                            else -> if (customCategories.contains(protocolFilter)) cfg.categories.contains(protocolFilter) else cfg.protocol == protocolFilter
+                        }
+                        catMatch &&
                             (searchQuery.isBlank() ||
                                 cfg.remark.contains(searchQuery, ignoreCase = true) ||
                                 cfg.address.contains(searchQuery, ignoreCase = true) ||
@@ -1136,11 +1092,15 @@ fun NuvixApp(
                     .map { it.id }
                     .toSet()
             }
-            val categoryNonResponsiveIds = remember(configs, protocolFilter) {
+            val categoryNonResponsiveIds = remember(configs, protocolFilter, customCategories) {
                 configs.asSequence()
                     .filter { cfg ->
-                        (protocolFilter == "ALL" || cfg.protocol == protocolFilter) &&
-                            cfg.latencyMs != null && cfg.latencyMs < 0
+                        val catMatch = when (protocolFilter) {
+                            "ALL" -> true
+                            "FAVORITES" -> cfg.isFavorite
+                            else -> if (customCategories.contains(protocolFilter)) cfg.categories.contains(protocolFilter) else cfg.protocol == protocolFilter
+                        }
+                        catMatch && cfg.latencyMs != null && cfg.latencyMs < 0
                     }
                     .map { it.id }
                     .toSet()
@@ -1181,6 +1141,35 @@ fun NuvixApp(
                                 Icons.Rounded.SelectAll,
                                 contentDescription = "Select All",
                                 tint = if (allVisibleSelected) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                            )
+                        }
+                        IconButton(
+                            enabled = multiSelectIds.isNotEmpty(),
+                            onClick = {
+                                val updated = configs.map { cfg ->
+                                    if (multiSelectIds.contains(cfg.id)) cfg.copy(isFavorite = true) else cfg
+                                }
+                                configs = updated
+                                repo.saveConfigs(updated)
+                                Toast.makeText(context, "Added ${multiSelectIds.size} config(s) to Favorites", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Icon(
+                                Icons.Rounded.Star,
+                                contentDescription = "Add to Favorites",
+                                tint = if (multiSelectIds.isNotEmpty()) Color(0xFFF59E0B) else LocalContentColor.current.copy(alpha = 0.38f)
+                            )
+                        }
+                        IconButton(
+                            enabled = multiSelectIds.isNotEmpty(),
+                            onClick = {
+                                categoryAssignTargets = multiSelectIds
+                                showAssignCategoryDialog = true
+                            }
+                        ) {
+                            Icon(
+                                Icons.Rounded.DriveFileMove,
+                                contentDescription = "Assign Category"
                             )
                         }
                         IconButton(
@@ -1386,8 +1375,6 @@ fun NuvixApp(
                     statusMsg = statusMsg,
                     activeConfig = activeConfig,
                     exitLocation = exitLocation,
-                    leakReport = leakReport,
-                    isRunningLeakTest = isRunningLeakTest,
                     stats = trafficStats,
                     elapsedSeconds = elapsedSeconds,
                     lastConnectedAtMs = lastConnectedAtMs,
@@ -1396,9 +1383,7 @@ fun NuvixApp(
                     isTestingPing = isTestingPing,
                     onToggleConnect = { toggleConnection() },
                     onSelectServerClick = { currentTab = NavTab.SERVERS },
-                    onPingClick = { testAllPings() },
-                    onRunLeakTest = { runLeakTest() },
-                    onViewLeakDetails = { showLeakDetailsScreen = true }
+                    onPingClick = { testAllPings("ALL") }
                 )
                 NavTab.SERVERS -> ServersScreen(
                     configs = configs,
@@ -1408,6 +1393,7 @@ fun NuvixApp(
                     searchQuery = searchQuery,
                     showSearchBar = showSearchBar,
                     protocolFilter = protocolFilter,
+                    customCategories = customCategories,
                     sortMode = sortMode,
                     isMultiSelectMode = isMultiSelectMode,
                     multiSelectIds = multiSelectIds,
@@ -1417,6 +1403,22 @@ fun NuvixApp(
                     pingTotal = pingTotal,
                     onSearchChange = { searchQuery = it },
                     onProtocolFilterChange = { protocolFilter = it },
+                    onCreateCategoryClick = {
+                        newCategoryName = ""
+                        showCreateCategoryDialog = true
+                    },
+                    onDeleteCategoryClick = { cat -> categoryToDelete = cat },
+                    onToggleFavorite = { cfg ->
+                        val updated = configs.map {
+                            if (it.id == cfg.id) it.copy(isFavorite = !it.isFavorite) else it
+                        }
+                        configs = updated
+                        repo.saveConfigs(updated)
+                    },
+                    onAssignCategory = { cfg ->
+                        categoryAssignTargets = setOf(cfg.id)
+                        showAssignCategoryDialog = true
+                    },
                     onToggleMultiSelect = { cfg ->
                         if (!isMultiSelectMode) isMultiSelectMode = true
                         multiSelectIds = if (multiSelectIds.contains(cfg.id)) {
@@ -1430,7 +1432,6 @@ fun NuvixApp(
                         selectedId = it.id
                         repo.setSelectedId(it.id)
                     },
-                    onQuickConnect = { toggleConnection(it) },
                     onTestSingle = { testSinglePing(it) },
                     onEdit = { editingConfig = it },
                     onCopy = { cfg ->
@@ -1657,6 +1658,137 @@ fun NuvixApp(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showCreateCategoryDialog) {
+        val reservedNames = remember(configs) {
+            (listOf("ALL", "FAVORITES") + configs.map { it.protocol.uppercase() }).toSet()
+        }
+        AlertDialog(
+            onDismissRequest = { showCreateCategoryDialog = false },
+            title = { Text("Create Category", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = newCategoryName,
+                    onValueChange = { newCategoryName = it },
+                    label = { Text("Category Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val trimmed = newCategoryName.trim()
+                    when {
+                        trimmed.isBlank() -> Toast.makeText(context, "Enter a category name", Toast.LENGTH_SHORT).show()
+                        reservedNames.contains(trimmed.uppercase()) -> Toast.makeText(context, "Name is reserved", Toast.LENGTH_SHORT).show()
+                        customCategories.any { it.equals(trimmed, ignoreCase = true) } -> Toast.makeText(context, "Category already exists", Toast.LENGTH_SHORT).show()
+                        else -> {
+                            val updatedCats = customCategories + trimmed
+                            customCategories = updatedCats
+                            repo.saveCustomCategories(updatedCats)
+                            protocolFilter = trimmed
+                            showCreateCategoryDialog = false
+                        }
+                    }
+                }) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateCategoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    categoryToDelete?.let { cat ->
+        val memberCount = configs.count { it.categories.contains(cat) }
+        AlertDialog(
+            onDismissRequest = { categoryToDelete = null },
+            title = { Text("Delete Category", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Delete category \"$cat\"? $memberCount config(s) will remain safe in All and any other categories they belong to.")
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    onClick = {
+                        val updatedCats = customCategories.filterNot { it == cat }
+                        customCategories = updatedCats
+                        repo.saveCustomCategories(updatedCats)
+                        val updatedConfigs = configs.map { cfg ->
+                            if (cfg.categories.contains(cat)) cfg.copy(categories = cfg.categories - cat) else cfg
+                        }
+                        configs = updatedConfigs
+                        repo.saveConfigs(updatedConfigs)
+                        if (protocolFilter == cat) protocolFilter = "ALL"
+                        categoryToDelete = null
+                    }
+                ) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { categoryToDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAssignCategoryDialog && categoryAssignTargets.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showAssignCategoryDialog = false },
+            title = { Text("Manage Categories", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (customCategories.isEmpty()) {
+                        Text(
+                            "No custom categories yet. Create one first.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    } else {
+                        val targetConfigs = configs.filter { categoryAssignTargets.contains(it.id) }
+                        customCategories.forEach { cat ->
+                            val allInCat = targetConfigs.isNotEmpty() && targetConfigs.all { it.categories.contains(cat) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val updated = configs.map { cfg ->
+                                            if (categoryAssignTargets.contains(cfg.id)) {
+                                                val nextCats = if (allInCat) cfg.categories - cat else cfg.categories + cat
+                                                cfg.copy(categories = nextCats)
+                                            } else cfg
+                                        }
+                                        configs = updated
+                                        repo.saveConfigs(updated)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = allInCat, onCheckedChange = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(cat, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(onClick = {
+                        showAssignCategoryDialog = false
+                        newCategoryName = ""
+                        showCreateCategoryDialog = true
+                    }) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Create New Category")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAssignCategoryDialog = false }) { Text("Done") }
+            }
+        )
     }
 
     if (showDeleteConfirmDialog && pendingDeleteIds.isNotEmpty()) {
@@ -1951,8 +2083,6 @@ fun DashboardScreen(
     statusMsg: String,
     activeConfig: V2RayConfig?,
     exitLocation: ExitLocation?,
-    leakReport: LeakTestReport,
-    isRunningLeakTest: Boolean,
     stats: TrafficStats,
     elapsedSeconds: Long,
     lastConnectedAtMs: Long,
@@ -1961,9 +2091,7 @@ fun DashboardScreen(
     isTestingPing: Boolean,
     onToggleConnect: () -> Unit,
     onSelectServerClick: () -> Unit,
-    onPingClick: () -> Unit,
-    onRunLeakTest: () -> Unit,
-    onViewLeakDetails: () -> Unit
+    onPingClick: () -> Unit
 ) {
     val isConnected = vpnState == VpnState.CONNECTED
     val isConnecting = vpnState == VpnState.CONNECTING
@@ -2067,20 +2195,57 @@ fun DashboardScreen(
 
                 Spacer(Modifier.height(10.dp))
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                val activeResolution = remember(activeConfig, engineMode) {
+                    activeConfig?.let { EngineRouter.resolve(it, engineMode) }
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Engine: ${engineMode.label}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "Engine: ${engineMode.label}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = when (activeResolution) {
+                                is EngineResolution.Incompatible -> Color(0xFFEF4444).copy(alpha = 0.14f)
+                                is EngineResolution.Ready -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                null -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            val activeText = when (activeResolution) {
+                                is EngineResolution.Ready ->
+                                    "Active Protocol: ${activeResolution.protocolLabel} • ${activeResolution.engine.coreName}"
+                                is EngineResolution.Incompatible ->
+                                    "Active Protocol: ${activeResolution.protocolLabel} • Incompatible"
+                                null -> "Active Protocol: None"
+                            }
+                            Text(
+                                text = activeText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when (activeResolution) {
+                                    is EngineResolution.Incompatible -> Color(0xFFEF4444)
+                                    is EngineResolution.Ready -> MaterialTheme.colorScheme.primary
+                                    null -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                     if (activeConfig?.protocol.equals("OPENVPN", ignoreCase = true) || OpenVpnManager.logs.isNotEmpty()) {
                         TextButton(
@@ -2314,14 +2479,7 @@ fun DashboardScreen(
             )
         }
 
-        Spacer(Modifier.height(14.dp))
 
-        PrivacyLeakCard(
-            report = leakReport,
-            isRunning = isRunningLeakTest,
-            onRunTest = onRunLeakTest,
-            onViewDetails = onViewLeakDetails
-        )
     }
 }
 
@@ -2627,6 +2785,7 @@ fun ServersScreen(
     searchQuery: String,
     showSearchBar: Boolean,
     protocolFilter: String,
+    customCategories: List<String>,
     sortMode: String,
     isMultiSelectMode: Boolean,
     multiSelectIds: Set<String>,
@@ -2636,10 +2795,13 @@ fun ServersScreen(
     pingTotal: Int,
     onSearchChange: (String) -> Unit,
     onProtocolFilterChange: (String) -> Unit,
+    onCreateCategoryClick: () -> Unit,
+    onDeleteCategoryClick: (String) -> Unit,
+    onToggleFavorite: (V2RayConfig) -> Unit,
+    onAssignCategory: (V2RayConfig) -> Unit,
     onToggleMultiSelect: (V2RayConfig) -> Unit,
     onCancelPingAll: () -> Unit,
     onSelect: (V2RayConfig) -> Unit,
-    onQuickConnect: (V2RayConfig) -> Unit,
     onTestSingle: (V2RayConfig) -> Unit,
     onEdit: (V2RayConfig) -> Unit,
     onCopy: (V2RayConfig) -> Unit,
@@ -2691,16 +2853,28 @@ fun ServersScreen(
         val protoCounts = remember(configs) {
             configs.groupingBy { it.protocol }.eachCount()
         }
-        val availableProtocols = remember(configs) {
-            listOf("ALL") + protoCounts.keys.toList()
+        val favCount = remember(configs) {
+            configs.count { it.isFavorite }
+        }
+        val availableProtocols = remember(configs, customCategories) {
+            listOf("ALL", "FAVORITES") + protoCounts.keys.toList() + customCategories
         }
         val subMap = remember(subscriptions) {
             subscriptions.associateBy({ it.id }, { it.name })
         }
-        val filtered = remember(configs, searchQuery, protocolFilter, sortMode) {
+        val filtered = remember(configs, searchQuery, protocolFilter, customCategories, sortMode) {
             configs
                 .filter { cfg ->
-                    (protocolFilter == "ALL" || cfg.protocol == protocolFilter) &&
+                    val catMatch = when (protocolFilter) {
+                        "ALL" -> true
+                        "FAVORITES" -> cfg.isFavorite
+                        else -> if (customCategories.contains(protocolFilter)) {
+                            cfg.categories.contains(protocolFilter)
+                        } else {
+                            cfg.protocol == protocolFilter
+                        }
+                    }
+                    catMatch &&
                         (searchQuery.isBlank() ||
                             cfg.remark.contains(searchQuery, ignoreCase = true) ||
                             cfg.address.contains(searchQuery, ignoreCase = true) ||
@@ -2761,18 +2935,38 @@ fun ServersScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 availableProtocols.forEach { proto ->
-                    val label = if (proto == "ALL") {
-                        "All (${configs.size})"
-                    } else {
-                        "$proto (${protoCounts[proto] ?: 0})"
+                    val isCustom = customCategories.contains(proto)
+                    val label = when {
+                        proto == "ALL" -> "All (${configs.size})"
+                        proto == "FAVORITES" -> "Favorites ($favCount)"
+                        isCustom -> "$proto (${configs.count { it.categories.contains(proto) }})"
+                        else -> "$proto (${protoCounts[proto] ?: 0})"
                     }
                     FilterChip(
                         selected = protocolFilter == proto,
                         onClick = { onProtocolFilterChange(proto) },
+                        leadingIcon = if (proto == "FAVORITES") {
+                            { Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFFF59E0B)) }
+                        } else null,
+                        trailingIcon = if (isCustom) {
+                            {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Delete Category",
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clickable { onDeleteCategoryClick(proto) }
+                                )
+                            }
+                        } else null,
                         label = { Text(label, fontSize = 12.sp) }
                     )
                 }
-
+                AssistChip(
+                    onClick = onCreateCategoryClick,
+                    leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("+ Category", fontSize = 12.sp) }
+                )
             }
 
             if (isTestingPing) {
@@ -2927,54 +3121,64 @@ fun ServersScreen(
                                 }
                             }
 
-                            // Tappable Single-Server Ping Badge with Loading State
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = !isTestingThis) { onTestSingle(config) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                if (isTestingThis) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    val pingText = when {
-                                        config.latencyMs == null -> "--"
-                                        config.latencyMs < 0 -> "Timeout"
-                                        else -> "${config.latencyMs} ms"
-                                    }
-                                    val pingColor = when {
-                                        config.latencyMs == null -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                                        config.latencyMs < 0 -> Color(0xFFEF4444)
-                                        config.latencyMs < 150 -> Color(0xFF10B981)
-                                        config.latencyMs < 400 -> Color(0xFFF59E0B)
-                                        else -> Color(0xFFF97316)
-                                    }
-                                    Text(
-                                        text = pingText,
-                                        color = pingColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            // Quick Connect / Switch Icon
-                            IconButton(onClick = { onQuickConnect(config) }, modifier = Modifier.size(34.dp)) {
+                            // Favorite Star Toggle
+                            IconButton(onClick = { onToggleFavorite(config) }, modifier = Modifier.size(32.dp)) {
                                 Icon(
-                                    Icons.Rounded.PowerSettingsNew,
-                                    contentDescription = "Quick Connect",
-                                    tint = if (isThisConnected) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(19.dp)
+                                    imageVector = if (config.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    contentDescription = "Favorite",
+                                    tint = if (config.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
 
-                            // 3-Dot Menu
+                            // Dedicated Ping Button (Far Right before menu)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = when {
+                                    isTestingThis -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    config.latencyMs == null -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    config.latencyMs < 0 -> Color(0xFFEF4444).copy(alpha = 0.12f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isTestingThis) { onTestSingle(config) }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    if (isTestingThis) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        val pingText = when {
+                                            config.latencyMs == null -> "Ping"
+                                            config.latencyMs < 0 -> "Timeout"
+                                            else -> "${config.latencyMs} ms"
+                                        }
+                                        val pingColor = when {
+                                            config.latencyMs == null -> MaterialTheme.colorScheme.primary
+                                            config.latencyMs < 0 -> Color(0xFFEF4444)
+                                            config.latencyMs < 150 -> Color(0xFF10B981)
+                                            config.latencyMs < 400 -> Color(0xFFF59E0B)
+                                            else -> Color(0xFFF97316)
+                                        }
+                                        Text(
+                                            text = pingText,
+                                            color = pingColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 3-Dot Menu (Test Ping removed)
                             Box {
-                                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "More", modifier = Modifier.size(19.dp))
                                 }
                                 DropdownMenu(
@@ -2982,11 +3186,11 @@ fun ServersScreen(
                                     onDismissRequest = { menuExpanded = false }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Test Ping") },
-                                        leadingIcon = { Icon(Icons.Rounded.NetworkCheck, contentDescription = null) },
+                                        text = { Text("Manage Categories") },
+                                        leadingIcon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
                                         onClick = {
                                             menuExpanded = false
-                                            onTestSingle(config)
+                                            onAssignCategory(config)
                                         }
                                     )
                                     DropdownMenuItem(

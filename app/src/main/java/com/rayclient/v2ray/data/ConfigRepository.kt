@@ -118,7 +118,26 @@ class ConfigRepository(context: Context) {
         prefs.edit().putString(KEY_ACCENT, preset.name).apply()
     }
 
+    fun loadCustomCategories(): List<String> {
+        val raw = prefs.getString(KEY_CUSTOM_CATEGORIES, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i).trim().takeIf { it.isNotBlank() }
+            }.distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCustomCategories(categories: List<String>) {
+        val arr = org.json.JSONArray(categories.map { it.trim() }.filter { it.isNotBlank() }.distinct())
+        prefs.edit().putString(KEY_CUSTOM_CATEGORIES, arr.toString()).apply()
+    }
+
     companion object {
+        private const val KEY_CUSTOM_CATEGORIES = "custom_categories_json"
         private const val KEY_CONFIGS = "configs_json"
         private const val KEY_SUBS = "subscriptions_json"
         private const val KEY_SELECTED_ID = "selected_config_id"

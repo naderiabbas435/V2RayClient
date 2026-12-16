@@ -16,7 +16,9 @@ data class V2RayConfig(
     val xrayJson: String,
     val latencyMs: Long? = null,
     val subscriptionId: String? = null,
-    val containerType: String = ""
+    val containerType: String = "",
+    val isFavorite: Boolean = false,
+    val categories: Set<String> = emptySet()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -31,6 +33,8 @@ data class V2RayConfig(
         if (latencyMs != null) put("latencyMs", latencyMs)
         if (subscriptionId != null) put("subscriptionId", subscriptionId)
         if (containerType.isNotBlank()) put("containerType", containerType)
+        if (isFavorite) put("isFavorite", true)
+        if (categories.isNotEmpty()) put("categories", JSONArray(categories.toList()))
     }
 
     companion object {
@@ -46,7 +50,15 @@ data class V2RayConfig(
             xrayJson = obj.optString("xrayJson", "{}"),
             latencyMs = if (obj.has("latencyMs") && !obj.isNull("latencyMs")) obj.getLong("latencyMs") else null,
             subscriptionId = if (obj.has("subscriptionId") && !obj.isNull("subscriptionId")) obj.getString("subscriptionId") else null,
-            containerType = obj.optString("containerType", "")
+            containerType = obj.optString("containerType", ""),
+            isFavorite = obj.optBoolean("isFavorite", false),
+            categories = run {
+                val arr = obj.optJSONArray("categories")
+                if (arr == null) emptySet()
+                else (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i).takeIf { it.isNotBlank() }
+                }.toSet()
+            }
         )
 
         fun listToJson(list: List<V2RayConfig>): String {
