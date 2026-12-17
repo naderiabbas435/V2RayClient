@@ -159,6 +159,14 @@ object OpenVpnManager {
         }
     }
 
+    fun clearError() {
+        if (_vpnState.value == VpnState.ERROR) {
+            _vpnState.value = VpnState.DISCONNECTED
+            _statusMessage.value = "Disconnected"
+        }
+        _authRequired.value = false
+    }
+
     fun clearAuthRequired() {
         _authRequired.value = false
     }

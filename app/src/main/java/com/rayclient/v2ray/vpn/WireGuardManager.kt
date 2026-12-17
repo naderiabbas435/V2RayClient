@@ -63,7 +63,7 @@ object WireGuardManager {
         "excludedapplications" to "ExcludedApplications"
     )
 
-    private val awgOnlyKeys = mapOf(
+    private val awgCoreKeys = mapOf(
         "jc" to "Jc",
         "jmin" to "Jmin",
         "jmax" to "Jmax",
@@ -74,6 +74,18 @@ object WireGuardManager {
         "h3" to "H3",
         "h4" to "H4"
     )
+
+    private val awgExtendedKeys = mapOf(
+        "s3" to "S3",
+        "s4" to "S4",
+        "i1" to "I1",
+        "i2" to "I2",
+        "i3" to "I3",
+        "i4" to "I4",
+        "i5" to "I5"
+    )
+
+    private val awgOnlyKeys = awgCoreKeys + awgExtendedKeys
 
     private val canonicalPeerKeys = mapOf(
         "publickey" to "PublicKey",
@@ -176,6 +188,15 @@ object WireGuardManager {
         }
     }
 
+    fun clearError() {
+        if (_vpnState.value == VpnState.ERROR) {
+            _vpnState.value = VpnState.DISCONNECTED
+            _statusMessage.value = "Disconnected"
+            _connectedSinceMs.value = 0L
+            _trafficStats.value = TrafficStats()
+        }
+    }
+
     fun generateKeyPair(): Pair<String, String> {
         val kp = KeyPair()
         return kp.privateKey.toBase64() to kp.publicKey.toBase64()
@@ -211,7 +232,7 @@ object WireGuardManager {
     }
 
     private fun buildRedactedSummary(confText: String, isAwg: Boolean): String {
-        val safeKeys = setOf("Address", "DNS", "MTU", "Endpoint", "AllowedIPs", "PersistentKeepalive", "Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4")
+        val safeKeys = setOf("Address", "DNS", "MTU", "Endpoint", "AllowedIPs", "PersistentKeepalive", "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5")
         val items = confText.lines().mapNotNull { l ->
             val eq = l.indexOf('=')
             if (eq <= 0) return@mapNotNull null
@@ -226,14 +247,14 @@ object WireGuardManager {
         return buildConfInternal(config, includeAmnezia = false)
     }
 
-    private fun prepareAmneziaWgConf(config: V2RayConfig): String {
-        return buildConfInternal(config, includeAmnezia = true)
+    private fun prepareAmneziaWgConf(config: V2RayConfig, includeExtended: Boolean = true): String {
+        return buildConfInternal(config, includeAmnezia = true, includeExtended = includeExtended)
     }
 
-    private fun buildConfInternal(config: V2RayConfig, includeAmnezia: Boolean): String {
+    private fun buildConfInternal(config: V2RayConfig, includeAmnezia: Boolean, includeExtended: Boolean = true): String {
         val raw = config.rawUri.trim()
         if (raw.contains("[Interface]", ignoreCase = true) && raw.contains("[Peer]", ignoreCase = true)) {
-            return sanitizeIniConf(raw, includeAmnezia = includeAmnezia)
+            return sanitizeIniConf(raw, includeAmnezia = includeAmnezia, includeExtended = includeExtended)
         }
 
         var privateKey = ""
@@ -298,8 +319,12 @@ object WireGuardManager {
         }
     }
 
-    private fun sanitizeIniConf(rawConf: String, includeAmnezia: Boolean): String {
-        val allowedInterface = if (includeAmnezia) wgInterfaceKeys + awgOnlyKeys else wgInterfaceKeys
+    private fun sanitizeIniConf(rawConf: String, includeAmnezia: Boolean, includeExtended: Boolean = true): String {
+        val allowedInterface = when {
+            includeAmnezia && includeExtended -> wgInterfaceKeys + awgCoreKeys + awgExtendedKeys
+            includeAmnezia -> wgInterfaceKeys + awgCoreKeys
+            else -> wgInterfaceKeys
+        }
         var section = ""
         var hasDns = false
         var hasAllowedIps = false
@@ -336,7 +361,14 @@ object WireGuardManager {
                         "mtu" -> {
                             value = (value.toIntOrNull() ?: 1420).coerceIn(1280, 1500).toString()
                         }
-                        in awgOnlyKeys.keys -> {
+                        in awgExtendedKeys.keys -> {
+                            // Keep raw S3/S4 numbers and I1-I5 CPS packet definitions intact
+                        }
+                        "h1", "h2", "h3", "h4" -> {
+                            // Accept single unsigned 32-bit int OR AmneziaWG range "min-max"
+                            if (!value.matches(Regex("^[0-9]+(-[0-9]+)?$"))) continue
+                        }
+                        in awgCoreKeys.keys -> {
                             val num = value.toLongOrNull() ?: continue
                             if (num < 0L) continue
                             value = num.toString()
@@ -484,8 +516,20 @@ object WireGuardManager {
                     Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
                 } catch (bce: BadConfigException) {
                     val msg = "${bce.section}/${bce.location}: ${bce.reason} (${bce.text})"
-                    appendLog("$protoLabel parse error: $msg")
-                    throw IllegalStateException("$protoLabel config error: $msg")
+                    appendLog("$protoLabel parse error (full): $msg")
+                    if (isAwg) {
+                        val coreConf = prepareAmneziaWgConf(config, includeExtended = false)
+                        appendLog("Retrying with core AWG params (without S3/S4/I1-I5)...")
+                        try {
+                            Config.parse(ByteArrayInputStream(coreConf.toByteArray(StandardCharsets.UTF_8)))
+                        } catch (bce2: BadConfigException) {
+                            val msg2 = "${bce2.section}/${bce2.location}: ${bce2.reason} (${bce2.text})"
+                            appendLog("$protoLabel parse error (core): $msg2")
+                            throw IllegalStateException("$protoLabel config error: $msg2")
+                        }
+                    } else {
+                        throw IllegalStateException("$protoLabel config error: $msg")
+                    }
                 }
 
                 val cleanId = config.id.replace(Regex("[^A-Za-z0-9]"), "").take(8).ifBlank { "0" }
@@ -527,7 +571,7 @@ object WireGuardManager {
                         appendLog("$protoLabel verified (rx=${rx}B, tx=${tx}B at ${attempt}s)")
                         break
                     }
-                    if (attempt in listOf(3, 6, 9, 12) && quickTunnelConnectivityProbe()) {
+                    if (attempt in listOf(1, 3, 6, 9, 12) && quickTunnelConnectivityProbe()) {
                         verified = true
                         appendLog("$protoLabel connectivity probe passed at ${attempt}s")
                         break
@@ -559,7 +603,7 @@ object WireGuardManager {
                     _statusMessage.value = "$protoLabel: No handshake response (0 B RX)"
                     _connectedSinceMs.value = 0L
                     _trafficStats.value = TrafficStats()
-                    appendLog("$protoLabel failed handshake after 12s (0 B RX). Check endpoint, keys, and AWG params.")
+                    appendLog("$protoLabel failed handshake after 12s (RX=${_trafficStats.value.rxBytes}B, TX=${_trafficStats.value.txBytes}B). Check endpoint/keys/AWG params.")
                 }
             } catch (e: Throwable) {
                 if (gbRef != null && tunnelRef != null) {

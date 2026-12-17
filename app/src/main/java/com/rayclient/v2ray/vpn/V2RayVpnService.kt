@@ -364,6 +364,13 @@ class V2RayVpnService : VpnService() {
         private val _vpnState = MutableStateFlow(VpnState.DISCONNECTED)
         val vpnState: StateFlow<VpnState> = _vpnState.asStateFlow()
 
+        fun clearError() {
+            if (_vpnState.value == VpnState.ERROR) {
+                _vpnState.value = VpnState.DISCONNECTED
+                _statusMessage.value = "Disconnected"
+            }
+        }
+
         private val _statusMessage = MutableStateFlow("Ready")
         val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 

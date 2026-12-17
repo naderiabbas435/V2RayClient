@@ -308,6 +308,7 @@ fun NuvixApp(
     var selectedId by remember { mutableStateOf(repo.getSelectedId() ?: configs.firstOrNull()?.id) }
     var engineMode by remember { mutableStateOf(repo.getEngineMode()) }
     var showOvpnLogDialog by remember { mutableStateOf(false) }
+    var showWgLogDialog by remember { mutableStateOf(false) }
     var showSingBoxLogDialog by remember { mutableStateOf(false) }
     var ovpnAuthTarget by remember { mutableStateOf<V2RayConfig?>(null) }
     var ovpnAuthUser by remember { mutableStateOf("") }
@@ -556,23 +557,33 @@ fun NuvixApp(
         if (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING) {
             WireGuardManager.stop(context)
         }
+        V2RayVpnService.clearError()
+        OpenVpnManager.clearError()
+        WireGuardManager.clearError()
     }
 
     fun stopOtherEnginesExcept(keep: ResolvedEngine) {
-        if (keep != ResolvedEngine.WIREGUARD && (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING)) {
-            runCatching { WireGuardManager.stop(context) }
-        }
-        if (keep != ResolvedEngine.OPENVPN && (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING)) {
-            runCatching { OpenVpnManager.stop(context) }
-        }
-        if (keep != ResolvedEngine.XRAY && keep != ResolvedEngine.SINGBOX && keep != ResolvedEngine.NPV &&
-            (xrayState == VpnState.CONNECTED || xrayState == VpnState.CONNECTING)
-        ) {
-            runCatching {
-                context.startService(Intent(context, V2RayVpnService::class.java).apply {
-                    action = V2RayVpnService.ACTION_DISCONNECT
-                })
+        if (keep != ResolvedEngine.WIREGUARD) {
+            if (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING) {
+                runCatching { WireGuardManager.stop(context) }
             }
+            WireGuardManager.clearError()
+        }
+        if (keep != ResolvedEngine.OPENVPN) {
+            if (ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING) {
+                runCatching { OpenVpnManager.stop(context) }
+            }
+            OpenVpnManager.clearError()
+        }
+        if (keep != ResolvedEngine.XRAY && keep != ResolvedEngine.SINGBOX && keep != ResolvedEngine.NPV) {
+            if (xrayState == VpnState.CONNECTED || xrayState == VpnState.CONNECTING) {
+                runCatching {
+                    context.startService(Intent(context, V2RayVpnService::class.java).apply {
+                        action = V2RayVpnService.ACTION_DISCONNECT
+                    })
+                }
+            }
+            V2RayVpnService.clearError()
         }
     }
 
@@ -1567,6 +1578,7 @@ fun NuvixApp(
                     vpnState = vpnState,
                     engineMode = engineMode,
                     onOpenOvpnLog = { showOvpnLogDialog = true },
+                    onOpenWgLog = { showWgLogDialog = true },
                     onOpenSingBoxLog = { showSingBoxLogDialog = true },
                     statusMsg = statusMsg,
                     activeConfig = activeConfig,
@@ -1648,6 +1660,9 @@ fun NuvixApp(
                             ovpnAuthUser = ""
                             ovpnAuthPass = ""
                             OpenVpnManager.clearAuthRequired()
+                            WireGuardManager.clearError()
+                            OpenVpnManager.clearError()
+                            V2RayVpnService.clearError()
                         }
                         selectedId = it.id
                         repo.setSelectedId(it.id)
@@ -1746,6 +1761,26 @@ fun NuvixApp(
             },
             dismissButton = {
                 TextButton(onClick = { ovpnAuthTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showWgLogDialog) {
+        val wgLogs by WireGuardManager.logs.collectAsState()
+        AlertDialog(
+            onDismissRequest = { showWgLogDialog = false },
+            title = { Text("WireGuard / AWG Log", fontWeight = FontWeight.Bold) },
+            text = {
+                Box(modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = if (wgLogs.isEmpty()) "No WireGuard/AWG logs yet." else wgLogs.joinToString("\n"),
+                        fontSize = 11.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showWgLogDialog = false }) { Text("Close") }
             }
         )
     }
@@ -2522,6 +2557,7 @@ fun DashboardScreen(
     vpnState: VpnState,
     engineMode: EngineMode,
     onOpenOvpnLog: () -> Unit,
+    onOpenWgLog: () -> Unit,
     onOpenSingBoxLog: () -> Unit,
     statusMsg: String,
     activeConfig: V2RayConfig?,
@@ -2771,8 +2807,14 @@ fun DashboardScreen(
                         fontSize = if (vpnState == VpnState.ERROR) 12.sp else 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (vpnState == VpnState.ERROR) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (vpnState == VpnState.ERROR && activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
+                            Modifier.clickable { onOpenWgLog() }
+                        } else {
+                            Modifier
+                        }
                     )
                 }
 
