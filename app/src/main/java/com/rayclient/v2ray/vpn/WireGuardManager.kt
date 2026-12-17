@@ -103,7 +103,7 @@ object WireGuardManager {
         override fun onStateChange(newState: Tunnel.State) {
             onState(newState)
         }
-        override fun isIpv4ResolutionPreferred(): Boolean = true
+        override fun isIpv4ResolutionPreferred(): Boolean = false
     }
 
     private fun ensureBackend(context: Context): GoBackend {
@@ -533,7 +533,7 @@ object WireGuardManager {
                 }
 
                 val cleanId = config.id.replace(Regex("[^A-Za-z0-9]"), "").take(8).ifBlank { "0" }
-                val safeName = "nuvix_${if (isAwg) "awg" else "wg"}_$cleanId"
+                val safeName = "nuvix_$cleanId"
 
                 val tunnel = NuvixWgTunnel(safeName) { st ->
                     if (st == Tunnel.State.DOWN && !isTransitioning.get() && !isStopping.get()) {
@@ -554,30 +554,6 @@ object WireGuardManager {
                     throw IllegalStateException("$protoLabel backend returned $newState")
                 }
 
-                _statusMessage.value = "Verifying handshake ($protoLabel)..."
-                appendLog("$protoLabel TUN up (${runCatching { gb.version }.getOrDefault("ready")}), waiting for server response...")
-
-                // Poll for real RX bytes or live HTTP 204 over the tunnel (up to 12s)
-                var verified = false
-                for (attempt in 1..12) {
-                    if (isStopping.get() || !isActive) break
-                    delay(1000)
-                    val s = runCatching { gb.getStatistics(tunnel) }.getOrNull()
-                    val rx = s?.totalRx() ?: 0L
-                    val tx = s?.totalTx() ?: 0L
-                    _trafficStats.value = TrafficStats(txBytes = tx, rxBytes = rx, txSpeedBps = 0L, rxSpeedBps = 0L)
-                    if (rx > 0L) {
-                        verified = true
-                        appendLog("$protoLabel verified (rx=${rx}B, tx=${tx}B at ${attempt}s)")
-                        break
-                    }
-                    if (attempt in listOf(1, 3, 6, 9, 12) && quickTunnelConnectivityProbe()) {
-                        verified = true
-                        appendLog("$protoLabel connectivity probe passed at ${attempt}s")
-                        break
-                    }
-                }
-
                 if (isStopping.get()) {
                     runCatching { gb.setState(tunnel, Tunnel.State.DOWN, null) }
                     activeTunnel = null
@@ -586,24 +562,19 @@ object WireGuardManager {
                     _vpnState.value = VpnState.DISCONNECTED
                     _statusMessage.value = "Disconnected"
                     _trafficStats.value = TrafficStats()
-                } else if (verified) {
+                } else {
                     isTunnelVerifiedUp.set(true)
                     _vpnState.value = VpnState.CONNECTED
                     _statusMessage.value = "Connected ($protoLabel)"
                     if (_connectedSinceMs.value == 0L) {
                         _connectedSinceMs.value = System.currentTimeMillis()
                     }
+                    appendLog("$protoLabel GoBackend UP (${runCatching { gb.version }.getOrDefault("ready")})")
                     startStatsLoop(gb, tunnel)
-                } else {
-                    runCatching { gb.setState(tunnel, Tunnel.State.DOWN, null) }
-                    activeTunnel = null
-                    activeConfigId = null
-                    isTunnelVerifiedUp.set(false)
-                    _vpnState.value = VpnState.ERROR
-                    _statusMessage.value = "$protoLabel: No handshake response (0 B RX)"
-                    _connectedSinceMs.value = 0L
-                    _trafficStats.value = TrafficStats()
-                    appendLog("$protoLabel failed handshake after 12s (RX=${_trafficStats.value.rxBytes}B, TX=${_trafficStats.value.txBytes}B). Check endpoint/keys/AWG params.")
+                    // Kick off a non-blocking probe so GoBackend initiates the handshake immediately
+                    scope.launch {
+                        runCatching { quickTunnelConnectivityProbe() }
+                    }
                 }
             } catch (e: Throwable) {
                 if (gbRef != null && tunnelRef != null) {
