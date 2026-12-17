@@ -384,9 +384,10 @@ fun NuvixApp(
     val wgStats by WireGuardManager.trafficStats.collectAsState()
     val wgConnectedSinceMs by WireGuardManager.connectedSinceMs.collectAsState()
 
-    val isOvpnActive = ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING
-    val isWgActive = wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING
+    val isOvpnActive = ovpnState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTING || ovpnState == VpnState.DISCONNECTING
+    val isWgActive = wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING || wgState == VpnState.DISCONNECTING
     val vpnState = when {
+        xrayState == VpnState.DISCONNECTING || ovpnState == VpnState.DISCONNECTING || wgState == VpnState.DISCONNECTING -> VpnState.DISCONNECTING
         xrayState == VpnState.CONNECTED || ovpnState == VpnState.CONNECTED || wgState == VpnState.CONNECTED -> VpnState.CONNECTED
         xrayState == VpnState.CONNECTING || ovpnState == VpnState.CONNECTING || wgState == VpnState.CONNECTING -> VpnState.CONNECTING
         ovpnState == VpnState.ERROR || wgState == VpnState.ERROR || xrayState == VpnState.ERROR -> VpnState.ERROR
@@ -398,6 +399,7 @@ fun NuvixApp(
         else -> xrayStatusMsg
     }
     val trafficStats = when {
+        vpnState != VpnState.CONNECTED -> TrafficStats()
         isWgActive -> wgStats
         isOvpnActive -> ovpnStats
         else -> xrayStats
@@ -611,7 +613,7 @@ fun NuvixApp(
                 val u = overrideUser.ifBlank { savedUser }
                 val p = overridePass.ifBlank { savedPass }
                 val res = runCatching {
-                    OpenVpnManager.start(context, config.remark, config.xrayJson, u, p)
+                    OpenVpnManager.start(context, config.remark, config.xrayJson, u, p, config.id)
                 }.getOrElse { Result.failure(it) }
                 res.onFailure { err ->
                     if (err.message?.startsWith("AUTH_REQUIRED:") == true) {
@@ -1640,6 +1642,13 @@ fun NuvixApp(
                     },
                     onCancelPingAll = { cancelPingAll() },
                     onSelect = {
+                        if (selectedId != it.id) {
+                            ovpnAuthTarget = null
+                            ovpnAuthError = null
+                            ovpnAuthUser = ""
+                            ovpnAuthPass = ""
+                            OpenVpnManager.clearAuthRequired()
+                        }
                         selectedId = it.id
                         repo.setSelectedId(it.id)
                     },
@@ -2536,6 +2545,7 @@ fun DashboardScreen(
         targetValue = when (vpnState) {
             VpnState.CONNECTED -> Color(0xFF10B981)
             VpnState.CONNECTING -> Color(0xFFF59E0B)
+            VpnState.DISCONNECTING -> Color(0xFFF59E0B)
             VpnState.ERROR -> Color(0xFFEF4444)
             VpnState.DISCONNECTED -> MaterialTheme.colorScheme.primary
         },
@@ -2590,6 +2600,7 @@ fun DashboardScreen(
                             text = when (vpnState) {
                                 VpnState.CONNECTED -> "Connected"
                                 VpnState.CONNECTING -> "Connecting..."
+                                VpnState.DISCONNECTING -> "Disconnecting..."
                                 VpnState.ERROR -> "Error"
                                 VpnState.DISCONNECTED -> "Disconnected"
                             },
