@@ -92,7 +92,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.pointer.pointerInput
+import com.rayclient.v2ray.netintel.NetworkIntelligenceScreen
+import com.rayclient.v2ray.ui.PortraitCaptureActivity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -158,7 +163,7 @@ import java.util.Locale
 enum class NavTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
     SERVERS("Servers", Icons.Rounded.Dns),
-    STATS("Statistics", Icons.Rounded.BarChart),
+    STATS("Network", Icons.Rounded.BarChart),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
@@ -1657,13 +1662,12 @@ fun NuvixApp(
                     onImportFile = { filePickerLauncher.launch(arrayOf("*/*")) },
                     onOpenAdd = { showAddDialog = true }
                 )
-                NavTab.STATS -> StatisticsScreen(
+                NavTab.STATS -> NetworkIntelligenceScreen(
                     vpnState = vpnState,
+                    useLocalProxy = !(isWgActive || isOvpnActive),
+                    configs = configs,
                     activeConfig = activeConfig,
-                    stats = trafficStats,
-                    elapsedSeconds = elapsedSeconds,
-                    totalServers = configs.size,
-                    totalSubs = subscriptions.size
+                    customCategories = customCategories
                 )
                 NavTab.SETTINGS -> SettingsScreen(
                     engineMode = engineMode,
@@ -1855,6 +1859,7 @@ fun NuvixApp(
                 SheetOptionRow(Icons.Rounded.QrCodeScanner, "Scan QR Code") {
                     showAddSheet = false
                     val opts = ScanOptions().apply {
+                        setCaptureActivity(PortraitCaptureActivity::class.java)
                         setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                         setPrompt("Scan VPN Config QR Code")
                         setBeepEnabled(false)
@@ -3472,7 +3477,7 @@ fun ServersScreen(
                     .padding(start = 16.dp, end = 18.dp, top = 4.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filtered, key = { it.id }) { config ->
+                items(filtered, key = { it.id }, contentType = { "server" }) { config ->
                     val isSelected = config.id == selectedId
                     val isMultiSelected = multiSelectIds.contains(config.id)
                     val isThisConnected = isSelected && vpnState == VpnState.CONNECTED
@@ -3728,81 +3733,115 @@ fun ServersScreen(
                 }
             }
 
-            // Custom subtle scrollbar thumb
+            // Interactive Draggable Scrollbar (wide touch target, slim visual thumb)
             if (filtered.size > 5) {
                 val totalItems = filtered.size.coerceAtLeast(1)
-                val firstVisible = listState.firstVisibleItemIndex
-                val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+                val firstVisible by remember { derivedStateOf { listState.firstVisibleItemIndex } }
+                val visibleCount by remember { derivedStateOf { listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) } }
                 val maxScroll = (totalItems - visibleCount).coerceAtLeast(1)
+                var isDraggingBar by remember { mutableStateOf(false) }
                 val progress = (firstVisible.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
-                val thumbFraction = (visibleCount.toFloat() / totalItems.toFloat()).coerceIn(0.08f, 0.45f)
+                val thumbFraction = (visibleCount.toFloat() / totalItems.toFloat()).coerceIn(0.08f, 0.42f)
 
                 BoxWithConstraints(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .padding(end = 3.dp, top = 8.dp, bottom = 8.dp)
-                        .width(4.dp)
-                        .alpha(if (listState.isScrollInProgress) 0.9f else 0.35f)
+                        .padding(end = 1.dp, top = 8.dp, bottom = 58.dp)
+                        .width(24.dp)
+                        .pointerInput(totalItems) {
+                            detectTapGestures { offset ->
+                                val ratio = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val target = (ratio * (totalItems - 1)).toInt().coerceIn(0, totalItems - 1)
+                                listScope.launch { listState.scrollToItem(target) }
+                            }
+                        }
+                        .pointerInput(totalItems) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    isDraggingBar = true
+                                    showScrollButtons = true
+                                },
+                                onDragEnd = { isDraggingBar = false },
+                                onDragCancel = { isDraggingBar = false },
+                                onVerticalDrag = { change, _ ->
+                                    change.consume()
+                                    val ratio = (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val target = (ratio * (totalItems - 1)).toInt().coerceIn(0, totalItems - 1)
+                                    listScope.launch { listState.scrollToItem(target) }
+                                }
+                            )
+                        }
                 ) {
                     val trackHeight = maxHeight
-                    val thumbHeight = trackHeight * thumbFraction
+                    val thumbHeight = (trackHeight * thumbFraction).coerceAtLeast(28.dp)
                     val topOffset = (trackHeight - thumbHeight) * progress
                     Box(
                         modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 3.dp)
                             .offset(y = topOffset)
-                            .width(4.dp)
+                            .width(if (isDraggingBar) 7.dp else 4.dp)
                             .height(thumbHeight)
                             .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(
+                                MaterialTheme.colorScheme.primary.copy(
+                                    alpha = if (isDraggingBar || listState.isScrollInProgress) 0.92f else 0.38f
+                                )
+                            )
                     )
                 }
             }
 
-            // Floating Scroll to Top / Bottom (auto-hides to prevent accidental taps)
+            // Compact Auto-Hiding Pill Dock for Fast Scroll to Top / Bottom
             if (filtered.size > 4 && scrollButtonsAlpha > 0.02f) {
-                Column(
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    tonalElevation = 3.dp,
+                    shadowElevation = 3.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 14.dp)
-                        .alpha(scrollButtonsAlpha),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(end = 10.dp, bottom = 10.dp)
+                        .alpha(scrollButtonsAlpha)
                 ) {
-                    Surface(
-                        onClick = {
-                            listScope.launch { listState.animateScrollToItem(0) }
-                        },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        tonalElevation = 4.dp,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.size(34.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        IconButton(
+                            modifier = Modifier.size(30.dp),
+                            onClick = {
+                                listScope.launch {
+                                    if (listState.firstVisibleItemIndex > 25) listState.scrollToItem(0)
+                                    else listState.animateScrollToItem(0)
+                                }
+                            }
+                        ) {
                             Icon(
                                 Icons.Rounded.KeyboardArrowUp,
                                 contentDescription = "Scroll to Top",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-                    Surface(
-                        onClick = {
-                            listScope.launch { listState.animateScrollToItem((filtered.size - 1).coerceAtLeast(0)) }
-                        },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        tonalElevation = 4.dp,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        IconButton(
+                            modifier = Modifier.size(30.dp),
+                            onClick = {
+                                val last = (filtered.size - 1).coerceAtLeast(0)
+                                listScope.launch {
+                                    if (last - listState.firstVisibleItemIndex > 25) listState.scrollToItem(last)
+                                    else listState.animateScrollToItem(last)
+                                }
+                            }
+                        ) {
                             Icon(
                                 Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = "Scroll to Bottom",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
