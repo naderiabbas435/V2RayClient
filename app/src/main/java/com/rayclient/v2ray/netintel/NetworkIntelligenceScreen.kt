@@ -631,9 +631,7 @@ fun NetworkIntelligenceScreen(
         AlertDialog(
             onDismissRequest = { selectedCheckDetail = null },
             title = { Text(item.title, fontWeight = FontWeight.Bold) },
-            text = { Text("${item.status.name.replace("_", " ")}
-
-${item.details}") },
+            text = { Text("${item.status.name.replace("_", " ")}\n\n${item.details}") },
             confirmButton = {
                 TextButton(onClick = { selectedCheckDetail = null }) { Text("Close") }
             }

@@ -229,7 +229,7 @@ object ServiceCompatibilityManager {
         return try {
             val (code, body) = NetworkRoutingManager.fetchText(url, useLocalProxy, 8000)
             val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-            val hasModels = body.contains(""models"")
+            val hasModels = body.contains("\"models\"")
             when {
                 code in 200..299 && hasModels -> {
                     stages.add(ServiceStageResult("Gemini API Models Endpoint", TestStatus.PASS, "Valid JSON models list returned", ms))
