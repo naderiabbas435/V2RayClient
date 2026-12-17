@@ -1575,10 +1575,10 @@ fun NuvixApp(
                     sessionTotalTxBytes = sessionTotalTxBytes,
                     liveLatencyMs = liveLatencyMs,
                     connectionQuality = connectionQuality,
-                    isTestingPing = isTestingPing,
+                    isTestingPing = activeConfig?.let { testingIds.contains(it.id) } == true,
                     onToggleConnect = { toggleConnection() },
                     onSelectServerClick = { currentTab = NavTab.SERVERS },
-                    onPingClick = { testAllPings("ALL") }
+                    onPingClick = { activeConfig?.let { testSinglePing(it) } }
                 )
                 NavTab.SERVERS -> ServersScreen(
                     configs = configs,
@@ -1660,6 +1660,17 @@ fun NuvixApp(
                     onOpenSubs = { showSubDialog = true },
                     onImportClipboard = { importFromClipboard() },
                     onImportFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onScanQr = {
+                        val opts = ScanOptions().apply {
+                            setCaptureActivity(PortraitCaptureActivity::class.java)
+                            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            setPrompt("Scan VPN Config QR Code")
+                            setBeepEnabled(false)
+                            setOrientationLocked(true)
+                        }
+                        qrScanLauncher.launch(opts)
+                    },
+                    onCreateWg = { showCreateWgDialog = true },
                     onOpenAdd = { showAddDialog = true }
                 )
                 NavTab.STATS -> NetworkIntelligenceScreen(
@@ -3199,6 +3210,66 @@ fun MetricCard(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun EmptyImportCard(
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .height(126.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.Start
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun ServersScreen(
     configs: List<V2RayConfig>,
     subscriptions: List<SubscriptionItem>,
@@ -3234,43 +3305,114 @@ fun ServersScreen(
     onOpenSubs: () -> Unit,
     onImportClipboard: () -> Unit,
     onImportFile: () -> Unit,
+    onScanQr: () -> Unit,
+    onCreateWg: () -> Unit,
     onOpenAdd: () -> Unit
 ) {
     if (configs.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(24.dp)
+        val scrollState = rememberScrollState()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
             ) {
-                Text("No Servers Yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Import a subscription link, file, or config to get started.",
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
-                    fontSize = 13.sp
+                Icon(
+                    imageVector = Icons.Rounded.Dns,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp)
                 )
-                Spacer(Modifier.height(20.dp))
-                Button(onClick = onOpenSubs, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.78f)) {
-                    Icon(Icons.Rounded.CloudDownload, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Add Subscription Link")
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onImportClipboard, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.78f)) {
-                    Icon(Icons.Rounded.ContentPaste, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import from Clipboard")
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onImportFile, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.78f)) {
-                    Icon(Icons.Rounded.FileOpen, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import from File")
-                }
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onOpenAdd) {
-                    Text("Paste Config Manually")
-                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "No Servers Yet",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Choose any method below to add your first VPN configuration or subscription.",
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+            Spacer(Modifier.height(24.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                EmptyImportCard(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.QrCodeScanner,
+                    title = "Scan QR Code",
+                    subtitle = "Import using camera",
+                    accent = Color(0xFF0EA5E9),
+                    onClick = onScanQr
+                )
+                EmptyImportCard(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.ContentPaste,
+                    title = "Clipboard",
+                    subtitle = "Paste URI or config",
+                    accent = Color(0xFF10B981),
+                    onClick = onImportClipboard
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                EmptyImportCard(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.FileOpen,
+                    title = "Import File",
+                    subtitle = ".txt, .conf, .json, .ovpn",
+                    accent = Color(0xFFF59E0B),
+                    onClick = onImportFile
+                )
+                EmptyImportCard(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.CloudDownload,
+                    title = "Add from URL",
+                    subtitle = "Subscription links",
+                    accent = Color(0xFF6366F1),
+                    onClick = onOpenSubs
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                EmptyImportCard(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.Add,
+                    title = "Manual Entry",
+                    subtitle = "Paste config text",
+                    accent = Color(0xFF8B5CF6),
+                    onClick = onOpenAdd
+                )
+                EmptyImportCard(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.Security,
+                    title = "WG / AWG Tunnel",
+                    subtitle = "Create new tunnel",
+                    accent = Color(0xFF14B8A6),
+                    onClick = onCreateWg
+                )
             }
         }
     } else {

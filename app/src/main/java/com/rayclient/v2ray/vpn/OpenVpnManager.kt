@@ -155,6 +155,38 @@ object OpenVpnManager {
         _authRequired.value = false
     }
 
+    private fun requiresUserPassAuth(ovpnText: String, vp: VpnProfile): Boolean {
+        var inInlineBlock = false
+        var hasActiveAuthUserPass = false
+        for (rawLine in ovpnText.replace("\r\n", "\n").replace("\r", "\n").lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("<") && !trimmed.startsWith("</")) {
+                inInlineBlock = true
+                continue
+            }
+            if (trimmed.startsWith("</")) {
+                inInlineBlock = false
+                continue
+            }
+            if (inInlineBlock || trimmed.startsWith("#") || trimmed.startsWith(";")) continue
+            val parts = trimmed.split(Regex("\\s+"))
+            val directive = parts.firstOrNull()?.lowercase() ?: continue
+            if (directive == "auth-user-pass") {
+                hasActiveAuthUserPass = true
+                break
+            }
+        }
+        val authTypeRequiresCreds = when (vp.mAuthenticationType) {
+            VpnProfile.TYPE_USERPASS,
+            VpnProfile.TYPE_USERPASS_CERTIFICATES,
+            VpnProfile.TYPE_USERPASS_KEYSTORE,
+            VpnProfile.TYPE_USERPASS_PKCS12 -> true
+            else -> false
+        }
+        return hasActiveAuthUserPass || authTypeRequiresCreds
+    }
+
     fun start(
         context: Context,
         profileName: String,
@@ -179,14 +211,20 @@ object OpenVpnManager {
             if (username.isNotBlank()) vp.mUsername = username
             if (password.isNotBlank()) vp.mPassword = password
 
+            val needsUserPass = requiresUserPassAuth(ovpnText, vp)
+            if (needsUserPass && username.isBlank() && password.isBlank()) {
+                _vpnState.value = VpnState.DISCONNECTED
+                _authRequired.value = true
+                return Result.failure(IllegalStateException("AUTH_REQUIRED:Username and password required by this OpenVPN config"))
+            }
+
             val checkRes = vp.checkProfile(context)
             val checkName = runCatching { context.resources.getResourceEntryName(checkRes) }.getOrDefault("")
             if (checkName != "no_error_found" && checkRes != 0) {
-                val errText = context.getString(checkRes)
-                logs.add("Profile check: $errText")
-                if (errText.contains("user", ignoreCase = true) ||
-                    errText.contains("pass", ignoreCase = true) ||
-                    errText.contains("auth", ignoreCase = true)
+                val errText = runCatching { context.getString(checkRes) }.getOrDefault(checkName)
+                logs.add("Profile check: $errText ($checkName)")
+                if (needsUserPass &&
+                    (checkName.contains("user", ignoreCase = true) || checkName.contains("password", ignoreCase = true))
                 ) {
                     _vpnState.value = VpnState.DISCONNECTED
                     _authRequired.value = true
