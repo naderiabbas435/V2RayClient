@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,7 +54,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -84,6 +92,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -111,6 +120,9 @@ import com.rayclient.v2ray.parser.NpvContainerParser
 import com.rayclient.v2ray.parser.NpvInspectResult
 import com.rayclient.v2ray.parser.V2RayConfigParser
 import com.rayclient.v2ray.ui.ConfigEditorScreen
+import com.rayclient.v2ray.ui.QrCodeHelper
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.rayclient.v2ray.vpn.ConnectionQuality
 import com.rayclient.v2ray.vpn.EngineResolution
 import com.rayclient.v2ray.vpn.EngineRouter
@@ -323,6 +335,7 @@ fun NuvixApp(
     var categoryToDelete by remember { mutableStateOf<String?>(null) }
     var categoryAssignTargets by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showAssignCategoryDialog by remember { mutableStateOf(false) }
+    var qrShareConfig by remember { mutableStateOf<V2RayConfig?>(null) }
 
     var isTestingPing by remember { mutableStateOf(false) }
     var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -772,6 +785,49 @@ fun NuvixApp(
             Toast.makeText(context, "Failed to open file: ${e.message}", Toast.LENGTH_SHORT).show()
         } finally {
             onOpenUriHandled()
+        }
+    }
+
+    val qrScanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents?.trim()
+        if (raw.isNullOrBlank()) return@rememberLauncherForActivityResult
+        try {
+            val parsed = V2RayConfigParser.parseMultiple(raw, "QR")
+            if (parsed.isEmpty()) {
+                Toast.makeText(context, "Invalid or unsupported QR config", Toast.LENGTH_LONG).show()
+                return@rememberLauncherForActivityResult
+            }
+            val existingUris = configs.map { it.rawUri.trim() }.toSet()
+            val unique = parsed.filterNot { existingUris.contains(it.rawUri.trim()) }
+            if (unique.isEmpty()) {
+                Toast.makeText(context, "This config already exists", Toast.LENGTH_SHORT).show()
+                return@rememberLauncherForActivityResult
+            }
+            val activeFolder = if (currentTab == NavTab.SERVERS && customCategories.contains(protocolFilter)) protocolFilter else null
+            if (activeFolder != null) {
+                dispatchFolderAwareImport { onlyCurr ->
+                    val prepared = applyFolderMembership(unique, activeFolder, onlyCurr)
+                    val updated = configs + prepared
+                    configs = updated
+                    repo.saveConfigs(updated)
+                    if (selectedId == null) {
+                        selectedId = prepared.first().id
+                        repo.setSelectedId(selectedId)
+                    }
+                    Toast.makeText(context, "Imported ${prepared.size} server(s) from QR", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val updated = configs + unique
+                configs = updated
+                repo.saveConfigs(updated)
+                if (selectedId == null) {
+                    selectedId = unique.first().id
+                    repo.setSelectedId(selectedId)
+                }
+                Toast.makeText(context, "Imported ${unique.size} server(s) from QR", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Throwable) {
+            Toast.makeText(context, "Failed to parse QR Code", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1241,6 +1297,40 @@ fun NuvixApp(
                                 )
                             }
                         }
+                        val selectedInFolder = configs.filter { multiSelectIds.contains(it.id) }
+                        val allSelectedPinned = selectedInFolder.isNotEmpty() && selectedInFolder.all { it.pinnedByFolder.containsKey(protocolFilter) }
+                        IconButton(
+                            enabled = multiSelectIds.isNotEmpty(),
+                            onClick = {
+                                val nowBase = System.currentTimeMillis()
+                                var offset = 0L
+                                val updated = configs.map { cfg ->
+                                    if (multiSelectIds.contains(cfg.id)) {
+                                        val nextMap = cfg.pinnedByFolder.toMutableMap()
+                                        if (allSelectedPinned) {
+                                            nextMap.remove(protocolFilter)
+                                        } else {
+                                            nextMap[protocolFilter] = nowBase + offset
+                                            offset += 1L
+                                        }
+                                        cfg.copy(pinnedByFolder = nextMap)
+                                    } else cfg
+                                }
+                                configs = updated
+                                repo.saveConfigs(updated)
+                                Toast.makeText(
+                                    context,
+                                    if (allSelectedPinned) "Unpinned ${multiSelectIds.size} config(s)" else "Pinned ${multiSelectIds.size} config(s)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        ) {
+                            Icon(
+                                Icons.Rounded.PushPin,
+                                contentDescription = if (allSelectedPinned) "Unpin Selected" else "Pin Selected",
+                                tint = if (allSelectedPinned) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                            )
+                        }
                         IconButton(
                             enabled = multiSelectIds.isNotEmpty(),
                             onClick = {
@@ -1508,6 +1598,21 @@ fun NuvixApp(
                         showCreateCategoryDialog = true
                     },
                     onDeleteCategoryClick = { cat -> categoryToDelete = cat },
+                    onTogglePin = { cfg ->
+                        val nextMap = cfg.pinnedByFolder.toMutableMap()
+                        val wasPinned = nextMap.containsKey(protocolFilter)
+                        if (wasPinned) {
+                            nextMap.remove(protocolFilter)
+                        } else {
+                            nextMap[protocolFilter] = System.currentTimeMillis()
+                        }
+                        val updated = configs.map {
+                            if (it.id == cfg.id) it.copy(pinnedByFolder = nextMap) else it
+                        }
+                        configs = updated
+                        repo.saveConfigs(updated)
+                    },
+                    onShareQr = { cfg -> qrShareConfig = cfg },
                     onToggleFavorite = { cfg ->
                         val updated = configs.map {
                             if (it.id == cfg.id) it.copy(isFavorite = !it.isFavorite) else it
@@ -1746,6 +1851,16 @@ fun NuvixApp(
                 SheetOptionRow(Icons.Rounded.FileOpen, "Import from File (.txt, .conf, .json)") {
                     showAddSheet = false
                     filePickerLauncher.launch(arrayOf("*/*"))
+                }
+                SheetOptionRow(Icons.Rounded.QrCodeScanner, "Scan QR Code") {
+                    showAddSheet = false
+                    val opts = ScanOptions().apply {
+                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        setPrompt("Scan VPN Config QR Code")
+                        setBeepEnabled(false)
+                        setOrientationLocked(true)
+                    }
+                    qrScanLauncher.launch(opts)
                 }
                 SheetOptionRow(Icons.Rounded.Add, "Paste Config Manually") {
                     showAddSheet = false
@@ -1995,6 +2110,124 @@ fun NuvixApp(
                     pendingDeleteIds = emptySet()
                 }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    qrShareConfig?.let { targetCfg ->
+        val qrBitmap = remember(targetCfg.rawUri) {
+            QrCodeHelper.generateQrBitmap(targetCfg.rawUri, 900)
+        }
+        AlertDialog(
+            onDismissRequest = { qrShareConfig = null },
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = "Share via QR Code",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = targetCfg.remark,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (qrBitmap != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White,
+                            tonalElevation = 1.dp
+                        ) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "Config QR Code",
+                                modifier = Modifier
+                                    .size(220.dp)
+                                    .padding(10.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Config is too large or unsupported for QR Code.",
+                            color = Color(0xFFEF4444),
+                            fontSize = 13.sp
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "This QR Code contains sensitive connection credentials. Share only with people you trust.",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                    if (qrBitmap != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val ok = QrCodeHelper.saveToGallery(context, qrBitmap, targetCfg.remark)
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "Saved to Gallery (Pictures/NuvixVPN)" else "Failed to save image",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Save", fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    val ok = QrCodeHelper.shareQrBitmap(context, qrBitmap, targetCfg.remark)
+                                    if (!ok) Toast.makeText(context, "Failed to share QR Code", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Share", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { qrShareConfig = null }) {
+                    Text("Close")
                 }
             }
         )
@@ -2433,14 +2666,7 @@ fun DashboardScreen(
                             )
                         }
                     }
-                    if (activeConfig?.protocol.equals("OPENVPN", ignoreCase = true) || OpenVpnManager.logs.isNotEmpty()) {
-                        TextButton(
-                            onClick = onOpenOvpnLog,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                        ) {
-                            Text("View OpenVPN Log", fontSize = 12.sp)
-                        }
-                    }
+
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -2508,14 +2734,19 @@ fun DashboardScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                Text(
-                    text = if (vpnState == VpnState.ERROR) statusMsg else formatDuration(elapsedSeconds),
-                    fontSize = if (vpnState == VpnState.ERROR) 12.sp else 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (vpnState == VpnState.ERROR) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.heightIn(min = 32.dp)
+                ) {
+                    Text(
+                        text = if (vpnState == VpnState.ERROR) statusMsg else formatDuration(elapsedSeconds),
+                        fontSize = if (vpnState == VpnState.ERROR) 12.sp else 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (vpnState == VpnState.ERROR) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 Spacer(Modifier.height(4.dp))
                 val lastConnText = if (lastConnectedAtMs > 0L) {
@@ -2622,49 +2853,23 @@ fun DashboardScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Live Speed & Usage Grid
+        // Stable 2-Column Live & Session Traffic Grid (No Layout Shift)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             MetricCard(
-                title = "Download",
+                title = "Download Live",
                 value = "${formatBytes(stats.rxSpeedBps)}/s",
                 icon = Icons.Rounded.ArrowDownward,
                 accent = Color(0xFF10B981),
                 modifier = Modifier.weight(1f)
             )
             MetricCard(
-                title = "Upload",
+                title = "Upload Live",
                 value = "${formatBytes(stats.txSpeedBps)}/s",
                 icon = Icons.Rounded.ArrowUpward,
                 accent = Color(0xFF38BDF8),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricCard(
-                title = "Data Used",
-                value = formatBytes(stats.txBytes + stats.rxBytes),
-                icon = Icons.Rounded.DataUsage,
-                accent = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f)
-            )
-            MetricCard(
-                title = "Server Latency",
-                value = when {
-                    isConnected && liveLatencyMs != null -> "$liveLatencyMs ms"
-                    activeConfig?.latencyMs != null && activeConfig.latencyMs >= 0 -> "${activeConfig.latencyMs} ms"
-                    else -> "-"
-                },
-                icon = Icons.Rounded.Speed,
-                accent = Color(0xFFA78BFA),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -3009,6 +3214,8 @@ fun ServersScreen(
     onProtocolFilterChange: (String) -> Unit,
     onCreateCategoryClick: () -> Unit,
     onDeleteCategoryClick: (String) -> Unit,
+    onTogglePin: (V2RayConfig) -> Unit,
+    onShareQr: (V2RayConfig) -> Unit,
     onToggleFavorite: (V2RayConfig) -> Unit,
     onAssignCategory: (V2RayConfig) -> Unit,
     onToggleMultiSelect: (V2RayConfig) -> Unit,
@@ -3116,6 +3323,13 @@ fun ServersScreen(
                         "PROTOCOL" -> list.sortedBy { it.protocol }
                         else -> list
                     }
+                }
+                .let { list ->
+                    val pinned = list
+                        .filter { it.pinnedByFolder.containsKey(protocolFilter) }
+                        .sortedByDescending { it.pinnedByFolder[protocolFilter] ?: 0L }
+                    val unpinned = list.filterNot { it.pinnedByFolder.containsKey(protocolFilter) }
+                    pinned + unpinned
                 }
         }
 
@@ -3231,10 +3445,31 @@ fun ServersScreen(
                 }
             }
 
+            val listState = rememberLazyListState()
+            val listScope = rememberCoroutineScope()
+            var showScrollButtons by remember { mutableStateOf(false) }
+
+            LaunchedEffect(listState.isScrollInProgress) {
+                if (listState.isScrollInProgress) {
+                    showScrollButtons = true
+                } else if (showScrollButtons) {
+                    delay(2500L)
+                    showScrollButtons = false
+                }
+            }
+
+            val scrollButtonsAlpha by animateFloatAsState(
+                targetValue = if (showScrollButtons && filtered.size > 4) 0.92f else 0f,
+                animationSpec = tween(durationMillis = 250),
+                label = "scroll_btns_alpha"
+            )
+
+            Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(start = 16.dp, end = 18.dp, top = 4.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filtered, key = { it.id }) { config ->
@@ -3294,6 +3529,15 @@ fun ServersScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (config.pinnedByFolder.containsKey(protocolFilter)) {
+                                        Icon(
+                                            Icons.Rounded.PushPin,
+                                            contentDescription = "Pinned",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                    }
                                     if (isSelected) {
                                         Box(
                                             modifier = Modifier
@@ -3420,6 +3664,23 @@ fun ServersScreen(
                                     expanded = menuExpanded,
                                     onDismissRequest = { menuExpanded = false }
                                 ) {
+                                    val isPinnedHere = config.pinnedByFolder.containsKey(protocolFilter)
+                                    DropdownMenuItem(
+                                        text = { Text(if (isPinnedHere) "Unpin" else "Pin") },
+                                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onTogglePin(config)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share via QR Code") },
+                                        leadingIcon = { Icon(Icons.Rounded.QrCode2, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onShareQr(config)
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Manage Categories") },
                                         leadingIcon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
@@ -3466,6 +3727,88 @@ fun ServersScreen(
                     }
                 }
             }
+
+            // Custom subtle scrollbar thumb
+            if (filtered.size > 5) {
+                val totalItems = filtered.size.coerceAtLeast(1)
+                val firstVisible = listState.firstVisibleItemIndex
+                val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+                val maxScroll = (totalItems - visibleCount).coerceAtLeast(1)
+                val progress = (firstVisible.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
+                val thumbFraction = (visibleCount.toFloat() / totalItems.toFloat()).coerceIn(0.08f, 0.45f)
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(end = 3.dp, top = 8.dp, bottom = 8.dp)
+                        .width(4.dp)
+                        .alpha(if (listState.isScrollInProgress) 0.9f else 0.35f)
+                ) {
+                    val trackHeight = maxHeight
+                    val thumbHeight = trackHeight * thumbFraction
+                    val topOffset = (trackHeight - thumbHeight) * progress
+                    Box(
+                        modifier = Modifier
+                            .offset(y = topOffset)
+                            .width(4.dp)
+                            .height(thumbHeight)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
+
+            // Floating Scroll to Top / Bottom (auto-hides to prevent accidental taps)
+            if (filtered.size > 4 && scrollButtonsAlpha > 0.02f) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 14.dp)
+                        .alpha(scrollButtonsAlpha),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            listScope.launch { listState.animateScrollToItem(0) }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "Scroll to Top",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            listScope.launch { listState.animateScrollToItem((filtered.size - 1).coerceAtLeast(0)) }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Scroll to Bottom",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            }
         }
     }
 }
@@ -3493,67 +3836,7 @@ fun StatisticsScreen(
     totalServers: Int,
     totalSubs: Int
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Session Statistics", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatRow("Status", vpnState.name)
-                StatRow("Active Server", activeConfig?.remark ?: "None")
-                StatRow("Protocol", activeConfig?.protocol ?: "-")
-                StatRow("Session Time", formatDuration(elapsedSeconds))
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricCard(
-                title = "Total Download",
-                value = formatBytes(stats.rxBytes),
-                icon = Icons.Rounded.ArrowDownward,
-                accent = Color(0xFF10B981),
-                modifier = Modifier.weight(1f)
-            )
-            MetricCard(
-                title = "Total Upload",
-                value = formatBytes(stats.txBytes),
-                icon = Icons.Rounded.ArrowUpward,
-                accent = Color(0xFF38BDF8),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Library Summary", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                }
-                StatRow("Saved Servers", "$totalServers")
-                StatRow("Subscriptions", "$totalSubs")
-                StatRow("Engine", "Xray-core + hev-socks5-tunnel")
-            }
-        }
-    }
+    Box(modifier = Modifier.fillMaxSize())
 }
 
 @Composable

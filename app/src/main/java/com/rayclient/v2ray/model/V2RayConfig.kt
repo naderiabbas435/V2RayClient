@@ -19,7 +19,8 @@ data class V2RayConfig(
     val containerType: String = "",
     val isFavorite: Boolean = false,
     val categories: Set<String> = emptySet(),
-    val inAll: Boolean = true
+    val inAll: Boolean = true,
+    val pinnedByFolder: Map<String, Long> = emptyMap()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -37,6 +38,11 @@ data class V2RayConfig(
         if (isFavorite) put("isFavorite", true)
         if (categories.isNotEmpty()) put("categories", JSONArray(categories.toList()))
         if (!inAll) put("inAll", false)
+        if (pinnedByFolder.isNotEmpty()) {
+            val pinObj = JSONObject()
+            pinnedByFolder.forEach { (k, v) -> pinObj.put(k, v) }
+            put("pinnedByFolder", pinObj)
+        }
     }
 
     companion object {
@@ -61,7 +67,18 @@ data class V2RayConfig(
                     arr.optString(i).takeIf { it.isNotBlank() }
                 }.toSet()
             },
-            inAll = obj.optBoolean("inAll", true)
+            inAll = obj.optBoolean("inAll", true),
+            pinnedByFolder = run {
+                val pinObj = obj.optJSONObject("pinnedByFolder") ?: return@run emptyMap()
+                val map = LinkedHashMap<String, Long>()
+                val keys = pinObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val ts = pinObj.optLong(k, 0L)
+                    if (k.isNotBlank() && ts > 0L) map[k] = ts
+                }
+                map
+            }
         )
 
         fun listToJson(list: List<V2RayConfig>): String {
