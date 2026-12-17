@@ -75,6 +75,7 @@ class NuvixWidgetProvider : AppWidgetProvider() {
             val statusText = when (state) {
                 VpnState.CONNECTED -> "Connected • ${selected?.remark ?: "Active"}"
                 VpnState.CONNECTING -> "Connecting..."
+                VpnState.DISCONNECTING -> "Disconnecting..."
                 VpnState.ERROR -> "Error"
                 VpnState.DISCONNECTED -> selected?.remark ?: "Disconnected"
             }
