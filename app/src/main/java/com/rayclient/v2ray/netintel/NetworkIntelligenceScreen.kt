@@ -276,7 +276,7 @@ fun NetworkIntelligenceScreen(
                     }
                 } else {
                     Text(
-                        "Tap "Run Privacy & IP" to inspect exit IP, ASN, ISP, DNS leak, IPv6 leak, and TLS validity over the active route.",
+                        "Tap \"Run Privacy & IP\" to inspect exit IP, ASN, ISP, DNS leak, IPv6 leak, and TLS validity over the active route.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
