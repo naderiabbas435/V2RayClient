@@ -6,14 +6,14 @@ plugins {
 
 android {
     namespace = "com.rayclient.v2ray"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.rayclient.v2ray"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 35
-        versionCode = 40
-        versionName = "2.9.0"
+        versionCode = 41
+        versionName = "3.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -36,10 +36,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
     }
@@ -48,6 +44,20 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+        resources {
+            excludes += setOf(
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*"
+            )
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -67,14 +77,13 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
-    implementation("com.zaneschepke:amneziawg-android:2.3.7")
+
+    // WG Tunnel Core 1.9.9: Native WireGuard + AmneziaWG 1.0 / 1.5 / 2.0 / 3.0 / 3.1
+    implementation("com.wgtunnel:parser:1.9.9")
+    implementation("com.wgtunnel:backend:1.9.9")
+    implementation("com.wgtunnel:backend-android-jni:1.9.9")
+
     implementation("com.github.nizwar:openvpn_library:ccd61bc39b")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
-}
-
-configurations.all {
-    resolutionStrategy {
-        force("androidx.core:core-ktx:1.15.0", "androidx.core:core:1.15.0")
-    }
 }
