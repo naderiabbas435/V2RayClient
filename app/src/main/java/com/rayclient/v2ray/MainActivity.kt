@@ -2724,11 +2724,11 @@ fun DashboardScreen(
                             }
                             Text(
                                 text = activeText,
-                                modifier = if (activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
+                                modifier = (if (activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
                                     Modifier.clickable { onOpenWgLog() }
                                 } else {
                                     Modifier
-                                },
+                                }).padding(horizontal = 12.dp, vertical = 5.dp),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = when (activeResolution) {
@@ -2737,8 +2737,7 @@ fun DashboardScreen(
                                     null -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                                 },
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

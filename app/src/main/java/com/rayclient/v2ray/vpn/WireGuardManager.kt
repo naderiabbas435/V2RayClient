@@ -516,15 +516,33 @@ object WireGuardManager {
 
                 // Log exact redacted UAPI config handed to awg-go native engine
                 runCatching {
-                    val uapi = wgConfig.toWgUserspaceString()
+                    val iface = wgConfig.`interface`
+                    val uapiRaw = listOf("toAwgUserspaceString", "toWgUserspaceString")
+                        .firstNotNullOfOrNull { methodName ->
+                            runCatching {
+                                wgConfig.javaClass.getMethod(methodName).invoke(wgConfig) as? String
+                            }.getOrNull()
+                        } ?: run {
+                            val ifaceParts = listOfNotNull(
+                                "addrs=${iface.addresses.joinToString(",")}",
+                                "mtu=${iface.mtu.orElse(0)}",
+                                "dns=${iface.dnsServers.joinToString(",")}"
+                            )
+                            val peerParts = wgConfig.peers.mapIndexed { idx, p ->
+                                "peer$idx[ep=${p.endpoint.map { it.toString() }.orElse("none")},allowed=${p.allowedIps.joinToString(",")},ka=${p.persistentKeepalive.orElse(0)}]"
+                            }
+                            (ifaceParts + peerParts).joinToString("\n")
+                        }
+                    val uapi = uapiRaw
                         .lines()
                         .filter { it.isNotBlank() }
                         .joinToString(" | ") { line ->
-                            if (line.startsWith("private_key=") || line.startsWith("preshared_key=")) {
-                                line.substringBefore("=") + "=<redacted>"
-                            } else line
+                            val t = line.trim()
+                            if (t.startsWith("private_key=") || t.startsWith("preshared_key=")) {
+                                t.substringBefore("=") + "=<redacted>"
+                            } else t
                         }
-                    appendLog("Mode=$parseMode | MTU=${wgConfig.`interface`.mtu.orElse(0)} | DNS=${wgConfig.`interface`.dnsServers.joinToString(",")}")
+                    appendLog("Mode=$parseMode | MTU=${iface.mtu.orElse(0)} | DNS=${iface.dnsServers.joinToString(",")}")
                     appendLog("UAPI: $uapi")
                 }
 
