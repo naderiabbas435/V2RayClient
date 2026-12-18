@@ -108,6 +108,7 @@ object WireGuardManager {
             onState(newState)
         }
         override fun isIpv4ResolutionPreferred(): Boolean = true
+        override fun isMetered(): Boolean = false
     }
 
     private fun ensureBackend(context: Context): GoBackend {
