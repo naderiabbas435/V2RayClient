@@ -481,19 +481,29 @@ object WireGuardManager {
 
                 val rawTrimmed = config.rawUri.replace("\r\n", "\n").replace("\r", "\n").trim()
                 val isRawConf = rawTrimmed.contains("[Interface]", ignoreCase = true) && rawTrimmed.contains("[Peer]", ignoreCase = true)
+                if (isRawConf) {
+                    val keyNames = rawTrimmed.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") && !it.startsWith("[") && it.contains("=") }
+                        .map { it.substringBefore("=").trim() }
+                        .distinct()
+                    appendLog("Config keys: ${keyNames.joinToString(",")}")
+                }
                 var parseMode = "sanitized"
                 val wgConfig = if (isRawConf) {
                     try {
                         parseMode = "raw"
                         Config.parse(ByteArrayInputStream(rawTrimmed.toByteArray(StandardCharsets.UTF_8)))
                     } catch (rawErr: BadConfigException) {
-                        appendLog("Raw Config.parse failed (${rawErr.section}/${rawErr.location}: ${rawErr.reason}), trying sanitized...")
+                        val badKey = rawErr.text.substringBefore("=").trim().take(32)
+                        appendLog("Raw Config.parse failed (${rawErr.section}/${rawErr.location}: ${rawErr.reason} [$badKey]), trying sanitized...")
                         parseMode = "sanitized"
                         val confText = buildStandardConf(config)
                         try {
                             Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
                         } catch (bce: BadConfigException) {
-                            appendLog("Sanitized parse failed: ${bce.section}/${bce.location}: ${bce.reason}")
+                            val bceKey = bce.text.substringBefore("=").trim().take(32)
+                            appendLog("Sanitized parse failed: ${bce.section}/${bce.location}: ${bce.reason} [$bceKey]")
                             val isExplicitAwg = config.protocol.equals("AWG", ignoreCase = true)
                             if (isExplicitAwg) {
                                 parseMode = "awg-core-only"

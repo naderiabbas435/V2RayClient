@@ -12,8 +12,8 @@ android {
         applicationId = "com.rayclient.v2ray"
         minSdk = 24
         targetSdk = 35
-        versionCode = 37
-        versionName = "2.8.2"
+        versionCode = 38
+        versionName = "2.8.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -67,7 +67,7 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
-    implementation("com.zaneschepke:amneziawg-android:1.3.0")
+    implementation("com.zaneschepke:amneziawg-android:2.3.7")
     implementation("com.github.nizwar:openvpn_library:ccd61bc39b")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
