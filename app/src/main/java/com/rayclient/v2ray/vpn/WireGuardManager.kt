@@ -238,7 +238,14 @@ object WireGuardManager {
         val provider = NuvixWgAppProvider(appCtx)
         val monitor = SimpleNetworkMonitor()
         val created = TunnelBackend(scope, provider, monitor)
-        BackendRuntime.install(RuntimeManager(provider), created, provider)
+        val sharedRuntimeManager = runCatching {
+            created.javaClass.getDeclaredField("runtimeManager").apply {
+                isAccessible = true
+            }.get(created) as RuntimeManager
+        }.getOrElse {
+            RuntimeManager(provider)
+        }
+        BackendRuntime.install(sharedRuntimeManager, created, provider)
         backend = created
         observeBackendStatus(created)
         return created
