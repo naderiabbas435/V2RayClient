@@ -985,7 +985,9 @@ object V2RayConfigParser {
                 "allowedips" -> allowedIps = value
                 "persistentkeepalive" -> keepAlive = value.toIntOrNull() ?: 25
                 "reserved" -> reservedStr = value
-                "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5" -> hasAmnezia = true
+                "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
+                "headerprotectionkey", "contentpaddingaddition", "rekeyaftertime", "rekeytimeout",
+                "rejectaftertime", "keepalivetimeout", "maxhandshakeattempts", "randomtrailers", "disablecookies" -> hasAmnezia = true
             }
         }
 

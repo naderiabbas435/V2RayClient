@@ -70,7 +70,16 @@ object WireGuardManager {
         "i2" to "I2",
         "i3" to "I3",
         "i4" to "I4",
-        "i5" to "I5"
+        "i5" to "I5",
+        "headerprotectionkey" to "HeaderProtectionKey",
+        "contentpaddingaddition" to "ContentPaddingAddition",
+        "rekeyaftertime" to "RekeyAfterTime",
+        "rekeytimeout" to "RekeyTimeout",
+        "rejectaftertime" to "RejectAfterTime",
+        "keepalivetimeout" to "KeepaliveTimeout",
+        "maxhandshakeattempts" to "MaxHandshakeAttempts",
+        "randomtrailers" to "RandomTrailers",
+        "disablecookies" to "DisableCookies"
     )
 
     private val canonicalPeerKeys = mapOf(
@@ -82,7 +91,13 @@ object WireGuardManager {
     )
 
     private val awgCoreKeys = setOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4")
-    private val awgKeys = awgCoreKeys + setOf("s3", "s4", "i1", "i2", "i3", "i4", "i5")
+    private val awgKeys = awgCoreKeys + setOf(
+        "s3", "s4", "i1", "i2", "i3", "i4", "i5",
+        "headerprotectionkey", "contentpaddingaddition",
+        "rekeyaftertime", "rekeytimeout", "rejectaftertime",
+        "keepalivetimeout", "maxhandshakeattempts",
+        "randomtrailers", "disablecookies"
+    )
 
     private class NuvixWgTunnel(
         private val tunnelName: String,
@@ -548,7 +563,7 @@ object WireGuardManager {
                         .filter { it.isNotBlank() }
                         .joinToString(" | ") { line ->
                             val t = line.trim()
-                            if (t.startsWith("private_key=") || t.startsWith("preshared_key=")) {
+                            if (t.startsWith("private_key=") || t.startsWith("preshared_key=") || t.startsWith("header_protection_key=")) {
                                 t.substringBefore("=") + "=<redacted>"
                             } else t
                         }
