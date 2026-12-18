@@ -469,6 +469,7 @@ object WireGuardManager {
         _statusMessage.value = "Connecting (WireGuard)..."
         _connectedSinceMs.value = 0L
         _trafficStats.value = TrafficStats()
+        _logs.value = emptyList()
         appendLog("Starting WireGuard tunnel: ${config.remark} (${config.address}:${config.port})")
 
         scope.launch {
@@ -478,27 +479,53 @@ object WireGuardManager {
                     runCatching { gb.setState(prev, Tunnel.State.DOWN, null) }
                 }
 
-                val confText = buildStandardConf(config)
-                val wgConfig = try {
-                    Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
-                } catch (bce: BadConfigException) {
-                    appendLog("Config.parse warning: ${bce.section}/${bce.location}: ${bce.reason} (${bce.text})")
-                    val isExplicitAwg = config.protocol.equals("AWG", ignoreCase = true)
-                    if (isExplicitAwg) {
-                        // Retry with core AWG keys only (Jc/Jmin/Jmax/S1/S2/H1-H4), dropping only extended S3/S4/I1-I5
-                        val coreOnly = confText.lines().filterNot { line ->
-                            val k = line.substringBefore('=').trim().lowercase()
-                            k in setOf("s3", "s4", "i1", "i2", "i3", "i4", "i5")
-                        }.joinToString("\n")
+                val rawTrimmed = config.rawUri.replace("\r\n", "\n").replace("\r", "\n").trim()
+                val isRawConf = rawTrimmed.contains("[Interface]", ignoreCase = true) && rawTrimmed.contains("[Peer]", ignoreCase = true)
+                var parseMode = "sanitized"
+                val wgConfig = if (isRawConf) {
+                    try {
+                        parseMode = "raw"
+                        Config.parse(ByteArrayInputStream(rawTrimmed.toByteArray(StandardCharsets.UTF_8)))
+                    } catch (rawErr: BadConfigException) {
+                        appendLog("Raw Config.parse failed (${rawErr.section}/${rawErr.location}: ${rawErr.reason}), trying sanitized...")
+                        parseMode = "sanitized"
+                        val confText = buildStandardConf(config)
                         try {
-                            Config.parse(ByteArrayInputStream(coreOnly.toByteArray(StandardCharsets.UTF_8)))
-                        } catch (bce2: BadConfigException) {
-                            throw IllegalStateException("AWG config error: ${bce2.section}/${bce2.location}: ${bce2.reason}")
+                            Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
+                        } catch (bce: BadConfigException) {
+                            appendLog("Sanitized parse failed: ${bce.section}/${bce.location}: ${bce.reason}")
+                            val isExplicitAwg = config.protocol.equals("AWG", ignoreCase = true)
+                            if (isExplicitAwg) {
+                                parseMode = "awg-core-only"
+                                val coreOnly = confText.lines().filterNot { line ->
+                                    val k = line.substringBefore('=').trim().lowercase()
+                                    k in setOf("s3", "s4", "i1", "i2", "i3", "i4", "i5")
+                                }.joinToString("\n")
+                                Config.parse(ByteArrayInputStream(coreOnly.toByteArray(StandardCharsets.UTF_8)))
+                            } else {
+                                parseMode = "wg-fallback"
+                                val stdConf = sanitizeConfForGoBackend(rawTrimmed, includeAmnezia = false)
+                                Config.parse(ByteArrayInputStream(stdConf.toByteArray(StandardCharsets.UTF_8)))
+                            }
                         }
-                    } else {
-                        val stdConf = sanitizeConfForGoBackend(config.rawUri.ifBlank { confText }, includeAmnezia = false)
-                        Config.parse(ByteArrayInputStream(stdConf.toByteArray(StandardCharsets.UTF_8)))
                     }
+                } else {
+                    val confText = buildStandardConf(config)
+                    Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
+                }
+
+                // Log exact redacted UAPI config handed to awg-go native engine
+                runCatching {
+                    val uapi = wgConfig.toWgUserspaceString()
+                        .lines()
+                        .filter { it.isNotBlank() }
+                        .joinToString(" | ") { line ->
+                            if (line.startsWith("private_key=") || line.startsWith("preshared_key=")) {
+                                line.substringBefore("=") + "=<redacted>"
+                            } else line
+                        }
+                    appendLog("Mode=$parseMode | MTU=${wgConfig.`interface`.mtu.orElse(0)} | DNS=${wgConfig.`interface`.dnsServers.joinToString(",")}")
+                    appendLog("UAPI: $uapi")
                 }
 
                 // Pure ASCII unique tunnel name <= 14 chars (safe for Linux IFNAMSIZ <= 15 & non-Latin/emoji remarks)
@@ -563,6 +590,7 @@ object WireGuardManager {
         statsJob = scope.launch {
             var lastRx = 0L
             var lastTx = 0L
+            var tick = 0
             while (isActive && _vpnState.value == VpnState.CONNECTED) {
                 runCatching {
                     val s = gb.getStatistics(tunnel)
@@ -578,7 +606,11 @@ object WireGuardManager {
                         txSpeedBps = txSpd,
                         rxSpeedBps = rxSpd
                     )
+                    if (rx == 0L && tick % 5 == 0) {
+                        appendLog("t=${tick}s: TX=${tx}B RX=${rx}B (waiting for server handshake reply)")
+                    }
                 }
+                tick++
                 delay(1000)
             }
         }

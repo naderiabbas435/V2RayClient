@@ -1781,6 +1781,13 @@ fun NuvixApp(
             },
             confirmButton = {
                 TextButton(onClick = { showWgLogDialog = false }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("WG/AWG Log", wgLogs.joinToString("\n")))
+                    Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
+                }) { Text("Copy") }
             }
         )
     }
@@ -2717,6 +2724,11 @@ fun DashboardScreen(
                             }
                             Text(
                                 text = activeText,
+                                modifier = if (activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
+                                    Modifier.clickable { onOpenWgLog() }
+                                } else {
+                                    Modifier
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = when (activeResolution) {
