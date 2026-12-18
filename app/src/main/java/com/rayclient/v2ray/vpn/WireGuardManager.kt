@@ -495,14 +495,14 @@ object WireGuardManager {
                         parseMode = "raw"
                         Config.parse(ByteArrayInputStream(rawTrimmed.toByteArray(StandardCharsets.UTF_8)))
                     } catch (rawErr: BadConfigException) {
-                        val badKey = rawErr.text?.substringBefore("=")?.trim()?.take(32).orEmpty()
+                        val badKey = rawErr.text?.toString()?.substringBefore("=")?.trim()?.take(32).orEmpty()
                         appendLog("Raw Config.parse failed (${rawErr.section}/${rawErr.location}: ${rawErr.reason} [$badKey]), trying sanitized...")
                         parseMode = "sanitized"
                         val confText = buildStandardConf(config)
                         try {
                             Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
                         } catch (bce: BadConfigException) {
-                            val bceKey = bce.text?.substringBefore("=")?.trim()?.take(32).orEmpty()
+                            val bceKey = bce.text?.toString()?.substringBefore("=")?.trim()?.take(32).orEmpty()
                             appendLog("Sanitized parse failed: ${bce.section}/${bce.location}: ${bce.reason} [$bceKey]")
                             val isExplicitAwg = config.protocol.equals("AWG", ignoreCase = true)
                             if (isExplicitAwg) {
