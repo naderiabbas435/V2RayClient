@@ -624,7 +624,7 @@ fun NuvixApp(
                 val u = overrideUser.ifBlank { savedUser }
                 val p = overridePass.ifBlank { savedPass }
                 val res = runCatching {
-                    OpenVpnManager.start(context, config.remark, config.xrayJson, u, p, config.id)
+                    OpenVpnManager.start(context, config.remark, config.xrayJson, u, p)
                 }.getOrElse { Result.failure(it) }
                 res.onFailure { err ->
                     if (err.message?.startsWith("AUTH_REQUIRED:") == true) {

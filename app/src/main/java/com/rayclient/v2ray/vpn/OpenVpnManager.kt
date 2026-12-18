@@ -37,8 +37,6 @@ object OpenVpnManager {
 
     private var listenersRegistered = false
     private var appContext: Context? = null
-    private var activeConfigId: String? = null
-    private val isStopping = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val stateListener: VpnStatus.StateListener = java.lang.reflect.Proxy.newProxyInstance(
         VpnStatus.StateListener::class.java.classLoader,
@@ -54,12 +52,6 @@ object OpenVpnManager {
             val logmessage = args[1] as? String
             val level = args[3] as? ConnectionStatus
             val msg = logmessage?.takeIf { it.isNotBlank() } ?: state ?: ""
-            if (isStopping.get() && level != ConnectionStatus.LEVEL_NOTCONNECTED && level != ConnectionStatus.UNKNOWN_LEVEL && level != null) {
-                return@newProxyInstance null
-            }
-            if (activeConfigId == null && (level == ConnectionStatus.LEVEL_CONNECTED || level == ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED || level == ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET || level == ConnectionStatus.LEVEL_START)) {
-                return@newProxyInstance null
-            }
             when (level) {
                 ConnectionStatus.LEVEL_CONNECTED -> {
                     _vpnState.value = VpnState.CONNECTED
@@ -118,7 +110,7 @@ object OpenVpnManager {
             if (logs.size > 250) {
                 logs.removeAt(0)
             }
-            if (!isStopping.get() && activeConfigId != null && line.contains("AUTH_FAILED", ignoreCase = true)) {
+            if (line.contains("AUTH_FAILED", ignoreCase = true)) {
                 _authRequired.value = true
             }
         }
@@ -137,13 +129,10 @@ object OpenVpnManager {
         appContext = context.applicationContext
 
         if (!listenersRegistered) {
-            try {
-                VpnStatus.addStateListener(stateListener)
-                VpnStatus.addLogListener(logListener)
-                VpnStatus.addByteCountListener(byteListener)
-                listenersRegistered = true
-            } catch (_: Throwable) {
-            }
+            VpnStatus.addStateListener(stateListener)
+            VpnStatus.addLogListener(logListener)
+            VpnStatus.addByteCountListener(byteListener)
+            listenersRegistered = true
         }
     }
 
@@ -171,49 +160,15 @@ object OpenVpnManager {
         _authRequired.value = false
     }
 
-    private fun requiresUserPassAuth(ovpnText: String): Boolean {
-        var inInlineBlock = false
-        var hasInlineAuthBlock = false
-        var hasActiveAuthUserPassNoFile = false
-        for (rawLine in ovpnText.replace("\r\n", "\n").replace("\r", "\n").lines()) {
-            val trimmed = rawLine.trim()
-            if (trimmed.isEmpty()) continue
-            if (trimmed.startsWith("<") && !trimmed.startsWith("</")) {
-                inInlineBlock = true
-                if (trimmed.equals("<auth-user-pass>", ignoreCase = true)) {
-                    hasInlineAuthBlock = true
-                }
-                continue
-            }
-            if (trimmed.startsWith("</")) {
-                inInlineBlock = false
-                continue
-            }
-            if (inInlineBlock || trimmed.startsWith("#") || trimmed.startsWith(";")) continue
-            val parts = trimmed.split(Regex("\\s+"))
-            val directive = parts.firstOrNull()?.lowercase() ?: continue
-            if (directive == "auth-user-pass") {
-                // Only prompt if there is no credentials file argument (parts.size == 1)
-                if (parts.size == 1) {
-                    hasActiveAuthUserPassNoFile = true
-                }
-            }
-        }
-        return hasActiveAuthUserPassNoFile && !hasInlineAuthBlock
-    }
-
     fun start(
         context: Context,
         profileName: String,
         ovpnText: String,
         username: String = "",
-        password: String = "",
-        configId: String = ""
+        password: String = ""
     ): Result<Unit> {
         init(context)
         return try {
-            isStopping.set(false)
-            activeConfigId = configId.ifBlank { profileName }
             _authRequired.value = false
             _vpnState.value = VpnState.CONNECTING
             _statusMessage.value = "Starting OpenVPN..."
@@ -226,28 +181,17 @@ object OpenVpnManager {
             vp.mName = profileName.ifBlank { "OpenVPN" }
             vp.mProfileCreator = context.packageName
 
-            val needsUserPass = requiresUserPassAuth(ovpnText)
-            vp.mUsername = if (needsUserPass) username else ""
-            vp.mPassword = if (needsUserPass) password else ""
-            runCatching {
-                vp.javaClass.getDeclaredField("mTransientPW").apply { isAccessible = true; set(vp, null) }
-            }
-            runCatching {
-                vp.javaClass.getDeclaredField("mTransientPCKS12PW").apply { isAccessible = true; set(vp, null) }
-            }
-            if (needsUserPass && username.isBlank() && password.isBlank()) {
-                _vpnState.value = VpnState.DISCONNECTED
-                _authRequired.value = true
-                return Result.failure(IllegalStateException("AUTH_REQUIRED:Username and password required by this OpenVPN config"))
-            }
+            if (username.isNotBlank()) vp.mUsername = username
+            if (password.isNotBlank()) vp.mPassword = password
 
             val checkRes = vp.checkProfile(context)
             val checkName = runCatching { context.resources.getResourceEntryName(checkRes) }.getOrDefault("")
             if (checkName != "no_error_found" && checkRes != 0) {
-                val errText = runCatching { context.getString(checkRes) }.getOrDefault(checkName)
-                logs.add("Profile check: $errText ($checkName)")
-                if (needsUserPass &&
-                    (checkName.contains("user", ignoreCase = true) || checkName.contains("password", ignoreCase = true))
+                val errText = context.getString(checkRes)
+                logs.add("Profile check: $errText")
+                if (errText.contains("user", ignoreCase = true) ||
+                    errText.contains("pass", ignoreCase = true) ||
+                    errText.contains("auth", ignoreCase = true)
                 ) {
                     _vpnState.value = VpnState.DISCONNECTED
                     _authRequired.value = true
@@ -287,11 +231,6 @@ object OpenVpnManager {
     }
 
     fun stop(context: Context) {
-        isStopping.set(true)
-        activeConfigId = null
-        _authRequired.value = false
-        _vpnState.value = VpnState.DISCONNECTING
-        _statusMessage.value = "Disconnecting..."
         try {
             val intent = Intent(context, OpenVPNService::class.java).apply {
                 action = "de.blinkt.openvpn.DISCONNECT_VPN"
@@ -303,7 +242,6 @@ object OpenVpnManager {
         _statusMessage.value = "Disconnected"
         _connectedSinceMs.value = 0L
         _trafficStats.value = TrafficStats()
-        isStopping.set(false)
     }
 
     fun measurePing(ovpnText: String, fallbackHost: String, fallbackPort: Int, fallbackProto: String): Long {
