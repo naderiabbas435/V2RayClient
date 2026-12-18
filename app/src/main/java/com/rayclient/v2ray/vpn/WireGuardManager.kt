@@ -220,7 +220,6 @@ object WireGuardManager {
     ) : Tunnel {
         override val isMetered: Boolean = false
         override val scriptsEnabled: Boolean = false
-        override val strictSplitTunnel: Boolean = false
         override val ipStrategy: Tunnel.IpStrategy = Tunnel.IpStrategy.Ipv4Only
         override val features: Set<Tunnel.Feature> = setOf(
             Tunnel.Feature.ActiveConfigMonitor(intervalSeconds = 2)
@@ -653,17 +652,17 @@ object WireGuardManager {
                 var parseMode = "raw"
                 val parsedConfig: Config = if (isRawConf) {
                     try {
-                        Config.parseQuickString(rawTrimmed).resolved().also { it.validate() }
+                        Config.parseQuickString(rawTrimmed)
                     } catch (rawErr: Exception) {
                         appendLog("Raw parse failed (${rawErr::class.java.simpleName}: ${rawErr.message}), trying sanitized...")
                         parseMode = "sanitized"
                         val clean = buildStandardConf(config)
-                        Config.parseQuickString(clean).resolved().also { it.validate() }
+                        Config.parseQuickString(clean)
                     }
                 } else {
                     parseMode = "reconstructed"
                     val clean = buildStandardConf(config)
-                    Config.parseQuickString(clean).resolved().also { it.validate() }
+                    Config.parseQuickString(clean)
                 }
 
                 val iface = parsedConfig.`interface`
