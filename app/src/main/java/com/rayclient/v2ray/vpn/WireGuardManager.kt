@@ -47,6 +47,35 @@ object WireGuardManager {
     private var statsJob: Job? = null
     private val isTransitioning = AtomicBoolean(false)
 
+    private val canonicalInterfaceKeys = mapOf(
+        "privatekey" to "PrivateKey",
+        "address" to "Address",
+        "dns" to "DNS",
+        "mtu" to "MTU",
+        "listenport" to "ListenPort",
+        "includedapplications" to "IncludedApplications",
+        "excludedapplications" to "ExcludedApplications",
+        "jc" to "Jc",
+        "jmin" to "Jmin",
+        "jmax" to "Jmax",
+        "s1" to "S1",
+        "s2" to "S2",
+        "h1" to "H1",
+        "h2" to "H2",
+        "h3" to "H3",
+        "h4" to "H4"
+    )
+
+    private val canonicalPeerKeys = mapOf(
+        "publickey" to "PublicKey",
+        "presharedkey" to "PresharedKey",
+        "endpoint" to "Endpoint",
+        "allowedips" to "AllowedIPs",
+        "persistentkeepalive" to "PersistentKeepalive"
+    )
+
+    private val awgKeys = setOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4")
+
     private class NuvixWgTunnel(
         private val tunnelName: String,
         private val onState: (Tunnel.State) -> Unit
@@ -55,7 +84,7 @@ object WireGuardManager {
         override fun onStateChange(newState: Tunnel.State) {
             onState(newState)
         }
-        override fun isIpv4ResolutionPreferred(): Boolean = false
+        override fun isIpv4ResolutionPreferred(): Boolean = true
     }
 
     private fun ensureBackend(context: Context): GoBackend {
@@ -75,7 +104,12 @@ object WireGuardManager {
                                 p1Type.isInterface -> java.lang.reflect.Proxy.newProxyInstance(
                                     p1Type.classLoader,
                                     arrayOf(p1Type)
-                                ) { _, method, _ ->
+                                ) { proxy, method, args ->
+                                    when (method.name) {
+                                        "equals" -> return@newProxyInstance proxy === args?.firstOrNull()
+                                        "hashCode" -> return@newProxyInstance System.identityHashCode(proxy)
+                                        "toString" -> return@newProxyInstance "NuvixWgProxy"
+                                    }
                                     when (method.returnType) {
                                         Boolean::class.javaPrimitiveType -> false
                                         Int::class.javaPrimitiveType -> 0
@@ -107,7 +141,7 @@ object WireGuardManager {
 
     private fun appendLog(msg: String) {
         val current = _logs.value
-        _logs.value = (current + msg).takeLast(150)
+        _logs.value = (current + msg).takeLast(160)
     }
 
     fun syncState(context: Context) {
@@ -154,21 +188,35 @@ object WireGuardManager {
         return p == "WG" || p == "WIREGUARD" || p == "AWG"
     }
 
+    private fun normalizeCidrList(raw: String): String {
+        return raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(", ") { entry ->
+                when {
+                    entry.contains("/") -> entry
+                    entry.contains(":") -> "$entry/128"
+                    else -> "$entry/32"
+                }
+            }
+    }
+
     fun buildStandardConf(config: V2RayConfig): String {
         val raw = config.rawUri.trim()
         if (raw.contains("[Interface]", ignoreCase = true) && raw.contains("[Peer]", ignoreCase = true)) {
-            return sanitizeConfForGoBackend(raw)
+            return sanitizeConfForGoBackend(raw, includeAmnezia = true)
         }
 
         // Reconstruct .conf from xrayJson outbound if imported via wireguard:// or JSON
         var privateKey = ""
         var address = "10.0.0.2/32"
-        var mtu = 1420
+        var mtu = 1280
         var publicKey = ""
         var endpoint = "${config.address}:${config.port}"
         var presharedKey = ""
-        var allowedIps = "0.0.0.0/0, ::/0"
+        var allowedIps = "0.0.0.0/0"
         var keepAlive = "25"
+        val extraAwg = linkedMapOf<String, String>()
 
         runCatching {
             val root = JSONObject(config.xrayJson)
@@ -181,7 +229,14 @@ object WireGuardManager {
                     if (addrArr != null && addrArr.length() > 0) {
                         address = (0 until addrArr.length()).joinToString(", ") { addrArr.getString(it) }
                     }
-                    mtu = settings.optInt("mtu", 1420)
+                    val rawMtu = settings.optInt("mtu", 1280)
+                    // Mobile-safe MTU prevents fragmentation & silent drops on LTE/4G networks
+                    mtu = if (rawMtu in 1280..1360) rawMtu else 1280
+                    for (k in awgKeys) {
+                        val canon = canonicalInterfaceKeys[k] ?: continue
+                        val v = settings.optString(k, settings.optString(canon, "")).trim()
+                        if (v.isNotEmpty()) extraAwg[canon] = v
+                    }
                     val peers = settings.optJSONArray("peers")
                     if (peers != null && peers.length() > 0) {
                         val peer = peers.getJSONObject(0)
@@ -199,41 +254,41 @@ object WireGuardManager {
             }
         }
 
+        val hasIpv6Addr = address.contains(":")
+        val safeAllowedIps = if (!hasIpv6Addr && allowedIps.contains("::/0")) {
+            allowedIps.split(",").map { it.trim() }.filter { it.isNotEmpty() && !it.contains(":") }.joinToString(", ")
+                .ifBlank { "0.0.0.0/0" }
+        } else {
+            allowedIps
+        }
+
         return buildString {
             appendLine("[Interface]")
             appendLine("PrivateKey = $privateKey")
-            appendLine("Address = $address")
+            appendLine("Address = ${normalizeCidrList(address)}")
             appendLine("DNS = 1.1.1.1, 8.8.8.8")
             appendLine("MTU = $mtu")
+            extraAwg.forEach { (k, v) -> appendLine("$k = $v") }
             appendLine()
             appendLine("[Peer]")
             appendLine("PublicKey = $publicKey")
             if (presharedKey.isNotBlank()) appendLine("PresharedKey = $presharedKey")
             appendLine("Endpoint = $endpoint")
-            appendLine("AllowedIPs = $allowedIps")
+            appendLine("AllowedIPs = ${normalizeCidrList(safeAllowedIps)}")
             appendLine("PersistentKeepalive = $keepAlive")
         }
     }
 
     private fun sanitizeConfForGoBackend(rawConf: String, includeAmnezia: Boolean = true): String {
-        val interfaceWhitelist = mutableSetOf(
-            "privatekey", "address", "dns", "mtu", "listenport",
-            "includedapplications", "excludedapplications"
-        ).apply {
-            if (includeAmnezia) {
-                addAll(listOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"))
-            }
-        }
-        val peerWhitelist = setOf(
-            "publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"
-        )
-
         var section = ""
         var hasDns = false
-        var hasAllowedIps = false
-        var hasKeepalive = false
-        val interfaceLines = mutableListOf<String>()
-        val peerLines = mutableListOf<String>()
+        var hasMtu = false
+        var hasIpv6Address = false
+        var hasAwg = false
+
+        val interfaceMap = linkedMapOf<String, String>()
+        val peerBlocks = mutableListOf<LinkedHashMap<String, String>>()
+        var currentPeer: LinkedHashMap<String, String>? = null
 
         for (rawLine in rawConf.replace("\r\n", "\n").replace("\r", "\n").lines()) {
             val noComment = rawLine
@@ -246,6 +301,9 @@ object WireGuardManager {
             }
             if (noComment.equals("[Peer]", ignoreCase = true)) {
                 section = "peer"
+                val newPeer = linkedMapOf<String, String>()
+                peerBlocks.add(newPeer)
+                currentPeer = newPeer
                 continue
             }
             if (noComment.startsWith("[")) {
@@ -255,43 +313,95 @@ object WireGuardManager {
 
             val eqIdx = noComment.indexOf('=')
             if (eqIdx <= 0) continue
-            val rawKey = noComment.substring(0, eqIdx).trim()
-            val keyLower = rawKey.lowercase()
+            val keyLower = noComment.substring(0, eqIdx).trim().lowercase()
             var value = noComment.substring(eqIdx + 1).trim()
             if (value.isEmpty()) continue
 
             when (section) {
                 "interface" -> {
-                    if (keyLower !in interfaceWhitelist) continue
-                    if (keyLower == "address" || keyLower == "dns") {
-                        value = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
-                        if (value.isEmpty()) continue
+                    val canonKey = canonicalInterfaceKeys[keyLower] ?: continue
+                    if (keyLower in awgKeys) {
+                        if (!includeAmnezia) continue
+                        hasAwg = true
                     }
-                    if (keyLower == "dns") hasDns = true
-                    interfaceLines.add("$rawKey = $value")
+                    when (keyLower) {
+                        "address" -> {
+                            value = normalizeCidrList(value)
+                            if (value.isEmpty()) continue
+                            if (value.contains(":")) hasIpv6Address = true
+                        }
+                        "dns" -> {
+                            value = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+                            if (value.isEmpty()) continue
+                            hasDns = true
+                        }
+                        "mtu" -> {
+                            val parsed = value.toIntOrNull() ?: 1280
+                            // Clamp high MTUs (1420/1500) to avoid LTE/4G & WireGuard fragmentation slowdown
+                            value = parsed.coerceIn(1280, 1380).toString()
+                            hasMtu = true
+                        }
+                    }
+                    interfaceMap[canonKey] = value
                 }
                 "peer" -> {
-                    if (keyLower !in peerWhitelist) continue
-                    if (keyLower == "allowedips") {
-                        value = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
-                        if (value.isEmpty()) continue
-                        hasAllowedIps = true
+                    val targetPeer = currentPeer ?: continue
+                    val canonKey = canonicalPeerKeys[keyLower] ?: continue
+                    when (keyLower) {
+                        "allowedips" -> {
+                            value = normalizeCidrList(value)
+                            if (value.isEmpty()) continue
+                        }
+                        "persistentkeepalive" -> {
+                            val ka = value.toIntOrNull() ?: 25
+                            if (ka <= 0) continue
+                            value = ka.toString()
+                        }
                     }
-                    if (keyLower == "persistentkeepalive") hasKeepalive = true
-                    peerLines.add("$rawKey = $value")
+                    targetPeer[canonKey] = value
                 }
             }
         }
 
+        // For AWG configs with extra padding overhead, 1280 prevents fragmentation drops & speeds up throughput
+        if (hasAwg) {
+            val curMtu = interfaceMap["MTU"]?.toIntOrNull() ?: 1280
+            if (curMtu > 1280) interfaceMap["MTU"] = "1280"
+        } else if (!hasMtu) {
+            interfaceMap["MTU"] = "1280"
+        }
+
+        // Avoid inverted Jmin/Jmax
+        val jmin = interfaceMap["Jmin"]?.toIntOrNull()
+        val jmax = interfaceMap["Jmax"]?.toIntOrNull()
+        if (jmin != null && jmax != null && jmin > jmax) {
+            interfaceMap["Jmin"] = jmax.toString()
+            interfaceMap["Jmax"] = jmin.toString()
+        }
+
         val finalLines = mutableListOf<String>()
         finalLines.add("[Interface]")
-        finalLines.addAll(interfaceLines)
+        interfaceMap.forEach { (k, v) -> finalLines.add("$k = $v") }
         if (!hasDns) finalLines.add("DNS = 1.1.1.1, 8.8.8.8")
-        finalLines.add("")
-        finalLines.add("[Peer]")
-        finalLines.addAll(peerLines)
-        if (!hasAllowedIps) finalLines.add("AllowedIPs = 0.0.0.0/0, ::/0")
-        if (!hasKeepalive) finalLines.add("PersistentKeepalive = 25")
+
+        for (peer in peerBlocks) {
+            if (peer.isEmpty()) continue
+            // If interface has NO IPv6 address, strip ::/0 from AllowedIPs to prevent IPv6 Happy-Eyeballs stalls
+            val rawAllowed = peer["AllowedIPs"]
+            if (rawAllowed.isNullOrBlank()) {
+                peer["AllowedIPs"] = if (hasIpv6Address) "0.0.0.0/0, ::/0" else "0.0.0.0/0"
+            } else if (!hasIpv6Address && rawAllowed.contains("::/0")) {
+                val v4Only = rawAllowed.split(",").map { it.trim() }.filter { it.isNotEmpty() && !it.contains(":") }
+                if (v4Only.isNotEmpty()) peer["AllowedIPs"] = v4Only.joinToString(", ")
+            }
+            if (!peer.containsKey("PersistentKeepalive")) {
+                peer["PersistentKeepalive"] = "25"
+            }
+            finalLines.add("")
+            finalLines.add("[Peer]")
+            peer.forEach { (k, v) -> finalLines.add("$k = $v") }
+        }
+
         return finalLines.joinToString("\n")
     }
 
@@ -304,7 +414,6 @@ object WireGuardManager {
             val ip = addr.hostAddress ?: host
             val resolveMs = (System.currentTimeMillis() - startResolve).coerceAtLeast(1L)
 
-            // 1. Native ICMP ping (works on Android for real RTT to WG/AWG endpoint)
             var proc: Process? = null
             try {
                 proc = ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "2", ip)
@@ -323,13 +432,11 @@ object WireGuardManager {
                 runCatching { proc?.destroy() }
             }
 
-            // 2. Fallback: InetAddress.isReachable
             val t0 = System.currentTimeMillis()
             if (runCatching { addr.isReachable(1500) }.getOrDefault(false)) {
                 return (System.currentTimeMillis() - t0).coerceAtLeast(1L)
             }
 
-            // 3. Fallback: TCP probe on 443/80 to measure RTT if ICMP is blocked
             for (probePort in intArrayOf(443, 80)) {
                 val s = java.net.Socket()
                 try {
@@ -367,14 +474,17 @@ object WireGuardManager {
                     Config.parse(ByteArrayInputStream(confText.toByteArray(StandardCharsets.UTF_8)))
                 } catch (bce: BadConfigException) {
                     appendLog("Config.parse warning: ${bce.section}/${bce.location}: ${bce.reason} (${bce.text})")
-                    // Fallback: retry with standard WireGuard keys if AmneziaWG extra params caused BadConfigException
+                    val isExplicitAwg = config.protocol.equals("AWG", ignoreCase = true)
+                    if (isExplicitAwg) {
+                        throw IllegalStateException("AWG config error: ${bce.section}/${bce.location}: ${bce.reason}")
+                    }
                     val stdConf = sanitizeConfForGoBackend(config.rawUri.ifBlank { confText }, includeAmnezia = false)
                     Config.parse(ByteArrayInputStream(stdConf.toByteArray(StandardCharsets.UTF_8)))
                 }
-                val safeName = config.remark
-                    .replace(Regex("[^A-Za-z0-9_=+.-]"), "_")
-                    .take(15)
-                    .ifBlank { "nuvix_wg" }
+
+                // Pure ASCII unique tunnel name <= 14 chars (safe for Linux IFNAMSIZ <= 15 & non-Latin/emoji remarks)
+                val cleanId = config.id.replace(Regex("[^A-Za-z0-9]"), "").take(8).ifBlank { "0" }
+                val safeName = "nuvix_$cleanId"
 
                 val tunnel = NuvixWgTunnel(safeName) { st ->
                     when (st) {
@@ -402,7 +512,7 @@ object WireGuardManager {
                     if (_connectedSinceMs.value == 0L) {
                         _connectedSinceMs.value = System.currentTimeMillis()
                     }
-                    appendLog("WireGuard GoBackend UP (${gb.version})")
+                    appendLog("WireGuard GoBackend UP (${runCatching { gb.version }.getOrDefault("ready")})")
                     startStatsLoop(gb, tunnel)
                 } else {
                     _vpnState.value = VpnState.ERROR
