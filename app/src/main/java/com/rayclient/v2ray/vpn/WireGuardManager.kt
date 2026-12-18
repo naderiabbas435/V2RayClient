@@ -63,7 +63,14 @@ object WireGuardManager {
         "h1" to "H1",
         "h2" to "H2",
         "h3" to "H3",
-        "h4" to "H4"
+        "h4" to "H4",
+        "s3" to "S3",
+        "s4" to "S4",
+        "i1" to "I1",
+        "i2" to "I2",
+        "i3" to "I3",
+        "i4" to "I4",
+        "i5" to "I5"
     )
 
     private val canonicalPeerKeys = mapOf(
@@ -74,7 +81,8 @@ object WireGuardManager {
         "persistentkeepalive" to "PersistentKeepalive"
     )
 
-    private val awgKeys = setOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4")
+    private val awgCoreKeys = setOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4")
+    private val awgKeys = awgCoreKeys + setOf("s3", "s4", "i1", "i2", "i3", "i4", "i5")
 
     private class NuvixWgTunnel(
         private val tunnelName: String,
@@ -231,7 +239,7 @@ object WireGuardManager {
                     }
                     val rawMtu = settings.optInt("mtu", 1280)
                     // Mobile-safe MTU prevents fragmentation & silent drops on LTE/4G networks
-                    mtu = if (rawMtu in 1280..1360) rawMtu else 1280
+                    mtu = if (rawMtu in 576..1380) rawMtu else 1280
                     for (k in awgKeys) {
                         val canon = canonicalInterfaceKeys[k] ?: continue
                         val v = settings.optString(k, settings.optString(canon, "")).trim()
@@ -337,8 +345,9 @@ object WireGuardManager {
                         }
                         "mtu" -> {
                             val parsed = value.toIntOrNull() ?: 1280
-                            // Clamp high MTUs (1420/1500) to avoid LTE/4G & WireGuard fragmentation slowdown
-                            value = parsed.coerceIn(1280, 1380).toString()
+                            // Preserve explicit low MTUs (e.g. 1020 on AWG configs for Iran mobile DPI/MTU).
+                            // Only clamp abnormally high MTUs (> 1380) that cause fragmentation.
+                            value = parsed.coerceIn(576, 1380).toString()
                             hasMtu = true
                         }
                     }
@@ -364,11 +373,11 @@ object WireGuardManager {
         }
 
         // For AWG configs with extra padding overhead, 1280 prevents fragmentation drops & speeds up throughput
-        if (hasAwg) {
+        if (!hasMtu) {
+            interfaceMap["MTU"] = "1280"
+        } else if (hasAwg) {
             val curMtu = interfaceMap["MTU"]?.toIntOrNull() ?: 1280
             if (curMtu > 1280) interfaceMap["MTU"] = "1280"
-        } else if (!hasMtu) {
-            interfaceMap["MTU"] = "1280"
         }
 
         // Avoid inverted Jmin/Jmax
@@ -476,10 +485,20 @@ object WireGuardManager {
                     appendLog("Config.parse warning: ${bce.section}/${bce.location}: ${bce.reason} (${bce.text})")
                     val isExplicitAwg = config.protocol.equals("AWG", ignoreCase = true)
                     if (isExplicitAwg) {
-                        throw IllegalStateException("AWG config error: ${bce.section}/${bce.location}: ${bce.reason}")
+                        // Retry with core AWG keys only (Jc/Jmin/Jmax/S1/S2/H1-H4), dropping only extended S3/S4/I1-I5
+                        val coreOnly = confText.lines().filterNot { line ->
+                            val k = line.substringBefore('=').trim().lowercase()
+                            k in setOf("s3", "s4", "i1", "i2", "i3", "i4", "i5")
+                        }.joinToString("\n")
+                        try {
+                            Config.parse(ByteArrayInputStream(coreOnly.toByteArray(StandardCharsets.UTF_8)))
+                        } catch (bce2: BadConfigException) {
+                            throw IllegalStateException("AWG config error: ${bce2.section}/${bce2.location}: ${bce2.reason}")
+                        }
+                    } else {
+                        val stdConf = sanitizeConfForGoBackend(config.rawUri.ifBlank { confText }, includeAmnezia = false)
+                        Config.parse(ByteArrayInputStream(stdConf.toByteArray(StandardCharsets.UTF_8)))
                     }
-                    val stdConf = sanitizeConfForGoBackend(config.rawUri.ifBlank { confText }, includeAmnezia = false)
-                    Config.parse(ByteArrayInputStream(stdConf.toByteArray(StandardCharsets.UTF_8)))
                 }
 
                 // Pure ASCII unique tunnel name <= 14 chars (safe for Linux IFNAMSIZ <= 15 & non-Latin/emoji remarks)
