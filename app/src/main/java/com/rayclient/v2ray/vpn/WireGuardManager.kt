@@ -68,6 +68,7 @@ object WireGuardManager {
 
     private var lastTxBytes = 0L
     private var lastRxBytes = 0L
+    @Volatile private var activeRemark: String = "AmneziaWG"
 
     private val canonicalInterfaceKeys = mapOf(
         "privatekey" to "PrivateKey",
@@ -159,7 +160,7 @@ object WireGuardManager {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             return NotificationCompat.Builder(context, NOTIF_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setOngoing(true)
@@ -190,7 +191,7 @@ object WireGuardManager {
         override suspend fun buildVpnPersistentNotification(status: BackendStatus): Notification {
             val active = status.activeTunnels[ACTIVE_TUNNEL_ID]
             val text = when (active?.transportState) {
-                is Tunnel.State.Up.Healthy -> "Connected (${active.tunnel?.name ?: "AmneziaWG"})"
+                is Tunnel.State.Up.Healthy -> "Connected • $activeRemark"
                 is Tunnel.State.Up.HandshakeFailure -> "Connecting / Handshake waiting..."
                 is Tunnel.State.Starting -> "Connecting..."
                 is Tunnel.State.Stopping -> "Disconnecting..."
@@ -638,6 +639,7 @@ object WireGuardManager {
         lastTxBytes = 0L
         lastRxBytes = 0L
         _logs.value = emptyList()
+        activeRemark = config.remark.ifBlank { "AmneziaWG" }
         appendLog("Starting WG Tunnel Core 1.9.9: ${config.remark} (${config.address}:${config.port})")
 
         scope.launch {
