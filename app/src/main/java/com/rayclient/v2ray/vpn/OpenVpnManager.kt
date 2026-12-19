@@ -314,15 +314,33 @@ object OpenVpnManager {
             if (username.isNotBlank()) vp.mUsername = username
             if (password.isNotBlank()) vp.mPassword = password
 
+            var effectiveVp = vp
             if (!vp.mClientCertFilename.isNullOrBlank() && vp.mClientKeyFilename.isNullOrBlank()) {
-                val msg = "Incomplete .ovpn: has <cert> but missing <key> private key"
-                appendLog("ERROR: $msg")
-                _vpnState.value = VpnState.ERROR
-                _statusMessage.value = msg
-                return Result.failure(IllegalStateException(msg))
+                appendLog("WARN: Orphaned <cert> without <key>; stripping <cert> and setting CLIENT_CERT 0 (OpenVPN Connect compatibility)")
+                val strippedOvpn = cleanOvpn
+                    .replace(Regex("(?is)<cert>.*?</cert>"), "")
+                    .replace(Regex("(?im)^\s*(cert|key)\s+.*$"), "")
+                    .trim() + "\nsetenv CLIENT_CERT 0\n"
+                val cp2 = ConfigParser()
+                cp2.parseConfig(StringReader(strippedOvpn))
+                val vp2: VpnProfile = cp2.convertProfile()
+                vp2.mName = profileName.ifBlank { "OpenVPN" }
+                vp2.mProfileCreator = context.packageName
+                vp2.mClientCertFilename = null
+                vp2.mClientKeyFilename = null
+                if (username.isNotBlank()) vp2.mUsername = username
+                if (password.isNotBlank()) vp2.mPassword = password
+                if (vp2.mAuthenticationType == VpnProfile.TYPE_USERPASS_CERTIFICATES || vp2.mAuthenticationType == VpnProfile.TYPE_CERTIFICATES) {
+                    vp2.mAuthenticationType = VpnProfile.TYPE_USERPASS
+                }
+                effectiveVp = vp2
+                appendLog(
+                    "Reparsed: authType=${effectiveVp.mAuthenticationType} ca=${describeSource(effectiveVp.mCaFilename)} " +
+                        "cert=${describeSource(effectiveVp.mClientCertFilename)} key=${describeSource(effectiveVp.mClientKeyFilename)}"
+                )
             }
 
-            val checkRes = vp.checkProfile(context)
+            val checkRes = effectiveVp.checkProfile(context)
             val checkName = runCatching { context.resources.getResourceEntryName(checkRes) }.getOrDefault("")
             if (checkName != "no_error_found" && checkRes != 0) {
                 val errText = context.getString(checkRes)
@@ -338,8 +356,8 @@ object OpenVpnManager {
                 }
             }
 
-            ProfileManager.setTemporaryProfile(context, vp)
-            launchOpenVpnSafe(vp, context)
+            ProfileManager.setTemporaryProfile(context, effectiveVp)
+            launchOpenVpnSafe(effectiveVp, context)
             Result.success(Unit)
         } catch (e: Exception) {
             _vpnState.value = VpnState.ERROR
