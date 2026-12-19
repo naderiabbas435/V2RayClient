@@ -60,6 +60,11 @@ kotlin {
     }
 }
 
+
+configurations.all {
+    exclude(group = "com.google.crypto.tink", module = "tink-android")
+}
+
 dependencies {
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
 
