@@ -39,6 +39,7 @@ object OpenVpnManager {
     private var listenersRegistered = false
     private var appContext: Context? = null
     @Volatile private var activeProfileNeedsAuth = false
+    @Volatile private var activeRemark = "OpenVPN"
 
     fun appendLog(line: String) {
         if (line.isBlank()) return
@@ -199,6 +200,10 @@ object OpenVpnManager {
                 ConnectionStatus.LEVEL_CONNECTED -> {
                     _vpnState.value = VpnState.CONNECTED
                     _statusMessage.value = "Connected (OpenVPN)"
+                    appContext?.let { ctx ->
+                        VpnNotificationManager.notify(ctx, activeRemark, "OPENVPN", "Connected", _trafficStats.value, force = true)
+                        NuvixTileService.requestTileUpdate(ctx)
+                    }
                     if (_connectedSinceMs.value == 0L) {
                         _connectedSinceMs.value = System.currentTimeMillis()
                     }
@@ -279,6 +284,9 @@ object OpenVpnManager {
             txSpeedBps = diffOutBytes.coerceAtLeast(0L),
             rxSpeedBps = diffInBytes.coerceAtLeast(0L)
         )
+        if (_vpnState.value == VpnState.CONNECTED) {
+            appContext?.let { ctx -> VpnNotificationManager.notify(ctx, activeRemark, "OPENVPN", "Connected", _trafficStats.value) }
+        }
     }
 
     fun init(context: Context) {
@@ -311,6 +319,10 @@ object OpenVpnManager {
         }
         _authRequired.value = false
         activeProfileNeedsAuth = false
+        appContext?.let {
+            VpnNotificationManager.cancel(it)
+            NuvixTileService.requestTileUpdate(it)
+        }
     }
 
     fun clearAuthRequired() {
@@ -327,6 +339,7 @@ object OpenVpnManager {
         appendLog("start() entered (ovpnLen=${ovpnText.length})")
         init(context)
         return try {
+            activeRemark = profileName.ifBlank { "OpenVPN" }
             val cleanOvpn = normalizeOvpn(ovpnText)
             appendLog("normalized (len=${cleanOvpn.length})")
             val profileNeedsAuth = hasAuthUserPass(cleanOvpn)

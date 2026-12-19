@@ -149,25 +149,13 @@ object WireGuardManager {
         }
 
         private fun buildNotification(title: String, text: String): Notification {
-            ensureChannel()
-            val intent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val pending = PendingIntent.getActivity(
-                context,
-                0,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return VpnNotificationManager.build(
+                context = context,
+                serverName = activeRemark.ifBlank { "AmneziaWG" },
+                protocol = "AMNEZIAWG",
+                status = text,
+                stats = _trafficStats.value
             )
-            return NotificationCompat.Builder(context, NOTIF_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setContentIntent(pending)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .build()
         }
 
         override val vpnInitNotification: Notification
@@ -205,7 +193,7 @@ object WireGuardManager {
         }
 
         override fun refreshStatusUi() {
-            // Compose observes StateFlows directly
+            NuvixTileService.requestTileUpdate(context)
         }
     }
 

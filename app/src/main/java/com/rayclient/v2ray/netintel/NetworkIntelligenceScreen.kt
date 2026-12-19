@@ -43,7 +43,6 @@ import java.util.Locale
 private enum class NetIntelTab(val label: String) {
     PRIVACY("Privacy & IP"),
     SERVICES("Service Tester"),
-    APPS("App Tester"),
     COMPARE("Config Comparison")
 }
 
@@ -424,92 +423,6 @@ fun NetworkIntelligenceScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            NetIntelTab.APPS -> {
-                val installedApps = remember {
-                    runCatching {
-                        val pm = context.packageManager
-                        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                        pm.queryIntentActivities(mainIntent, 0)
-                            .mapNotNull { ri ->
-                                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
-                                if (pkg == context.packageName) return@mapNotNull null
-                                val label = ri.loadLabel(pm)?.toString() ?: pkg
-                                pkg to label
-                            }
-                            .distinctBy { it.first }
-                            .sortedBy { it.second.lowercase() }
-                    }.getOrDefault(emptyList())
-                }
-                val filteredApps = remember(installedApps, appSearch) {
-                    if (appSearch.isBlank()) installedApps.take(40)
-                    else installedApps.filter {
-                        it.second.contains(appSearch, ignoreCase = true) ||
-                            it.first.contains(appSearch, ignoreCase = true)
-                    }.take(40)
-                }
-
-                OutlinedTextField(
-                    value = appSearch,
-                    onValueChange = { appSearch = it },
-                    placeholder = { Text("Search installed apps (Gemini, YouTube...)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "Launch an app while the VPN tunnel stays active, then record a User Verified result.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                )
-                filteredApps.forEach { (pkg, name) ->
-                    val rec = appRecords.find { it.packageName == pkg }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    text = rec?.let { "User Verified: ${it.rank.label}" } ?: pkg,
-                                    fontSize = 11.sp,
-                                    color = if (rec != null) rankColor(rec.rank) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = { selectedAppToVerify = pkg to name }) {
-                                    Text("Record", fontSize = 12.sp)
-                                }
-                                Button(
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    onClick = {
-                                        val li = context.packageManager.getLaunchIntentForPackage(pkg)
-                                        if (li != null) {
-                                            context.startActivity(li)
-                                        } else {
-                                            Toast.makeText(context, "Cannot launch $name", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                ) {
-                                    Text("Open", fontSize = 12.sp)
                                 }
                             }
                         }

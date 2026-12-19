@@ -52,6 +52,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -137,7 +139,10 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.graphics.drawable.toBitmap
+import com.rayclient.v2ray.vpn.NetworkQualityMonitor
+import com.rayclient.v2ray.vpn.NuvixTileService
 import com.rayclient.v2ray.vpn.OpenVpnManager
+import com.rayclient.v2ray.BuildConfig
 import com.rayclient.v2ray.vpn.WireGuardManager
 import com.rayclient.v2ray.vpn.SingBoxConfigBuilder
 import com.rayclient.v2ray.vpn.SingBoxManager
@@ -340,6 +345,11 @@ fun NuvixApp(
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
     var categoryToDelete by remember { mutableStateOf<String?>(null) }
+    var categoryToRename by remember { mutableStateOf<String?>(null) }
+    var renameCategoryInput by remember { mutableStateOf("") }
+    var isImportingFiles by remember { mutableStateOf(false) }
+    var importSummaryDialog by remember { mutableStateOf<String?>(null) }
+    val qualitySnap by NetworkQualityMonitor.snapshot.collectAsState()
     var categoryAssignTargets by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showAssignCategoryDialog by remember { mutableStateOf(false) }
     var qrShareConfig by remember { mutableStateOf<V2RayConfig?>(null) }
@@ -463,6 +473,21 @@ fun NuvixApp(
         } else {
             externalLiveLatencyMs = null
             externalConnectionQuality = ConnectionQuality.IDLE
+        }
+    }
+
+    LaunchedEffect(vpnState) {
+        NuvixTileService.requestTileUpdate(context)
+        if (vpnState == VpnState.CONNECTED) {
+            kotlinx.coroutines.delay(1800L)
+            while (true) {
+                NetworkQualityMonitor.measure(isVpnConnected = true, sampleCount = 5)
+                kotlinx.coroutines.delay(25_000L)
+            }
+        } else {
+            NetworkQualityMonitor.reset(
+                pathLabel = if (vpnState == VpnState.CONNECTING) "Connecting..." else "Disconnected"
+            )
         }
     }
 
@@ -857,9 +882,11 @@ fun NuvixApp(
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (uris.size == 1) {
+            val uri = uris.first()
             try {
                 val bytes = context.contentResolver.openInputStream(uri)
                     ?.use { it.readBytes() } ?: ByteArray(0)
@@ -872,6 +899,69 @@ fun NuvixApp(
                 }
             } catch (e: Exception) {
                 Toast.makeText(context, "Failed to read file: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+            return@rememberLauncherForActivityResult
+        }
+
+        val activeFolder = if (currentTab == NavTab.SERVERS && customCategories.contains(protocolFilter)) protocolFilter else null
+        isImportingFiles = true
+        scope.launch {
+            val existingKeys = configs.map { "${it.protocol}:${it.address}:${it.port}:${it.rawUri.take(80)}" }.toMutableSet()
+            var importedCount = 0
+            var duplicateCount = 0
+            var invalidCount = 0
+            var errorCount = 0
+            val newlyAdded = mutableListOf<V2RayConfig>()
+
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    try {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        if (bytes == null || bytes.isEmpty()) {
+                            invalidCount++
+                            continue
+                        }
+                        val name = resolveDisplayName(uri)
+                        val text = bytes.toString(Charsets.UTF_8)
+                        val parsed = V2RayConfigParser.parseMultiple(text, name)
+                        if (parsed.isEmpty()) {
+                            invalidCount++
+                            continue
+                        }
+                        for (cfg in parsed) {
+                            val key = "${cfg.protocol}:${cfg.address}:${cfg.port}:${cfg.rawUri.take(80)}"
+                            if (existingKeys.add(key)) {
+                                val enriched = if (activeFolder != null) {
+                                    cfg.copy(categories = cfg.categories + activeFolder)
+                                } else cfg
+                                newlyAdded.add(enriched)
+                                importedCount++
+                            } else {
+                                duplicateCount++
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        errorCount++
+                    }
+                }
+            }
+
+            if (newlyAdded.isNotEmpty()) {
+                val updated = configs + newlyAdded
+                configs = updated
+                repo.saveConfigs(updated)
+                if (selectedId == null) {
+                    selectedId = newlyAdded.first().id
+                    repo.setSelectedId(selectedId)
+                }
+            }
+            isImportingFiles = false
+            importSummaryDialog = buildString {
+                appendLine("Selected files: ${uris.size}")
+                appendLine("Imported: $importedCount")
+                appendLine("Duplicates skipped: $duplicateCount")
+                appendLine("Invalid / unsupported: $invalidCount")
+                append("Read errors: $errorCount")
             }
         }
     }
@@ -1594,6 +1684,9 @@ fun NuvixApp(
                     lastConnectedAtMs = lastConnectedTimeMs,
                     sessionTotalRxBytes = sessionTotalRxBytes,
                     sessionTotalTxBytes = sessionTotalTxBytes,
+                    jitterMs = qualitySnap.jitterMs,
+                    packetLossPct = qualitySnap.packetLossPct,
+                    qualityPath = qualitySnap.pathLabel,
                     liveLatencyMs = liveLatencyMs,
                     connectionQuality = connectionQuality,
                     isTestingPing = activeConfig?.let { testingIds.contains(it.id) } == true,
@@ -1624,6 +1717,10 @@ fun NuvixApp(
                         showCreateCategoryDialog = true
                     },
                     onDeleteCategoryClick = { cat -> categoryToDelete = cat },
+                    onRenameCategoryClick = { cat ->
+                        categoryToRename = cat
+                        renameCategoryInput = cat
+                    },
                     onTogglePin = { cfg ->
                         val nextMap = cfg.pinnedByFolder.toMutableMap()
                         val wasPinned = nextMap.containsKey(protocolFilter)
@@ -2062,6 +2159,80 @@ fun NuvixApp(
             },
             dismissButton = {
                 TextButton(onClick = { showCreateCategoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (isImportingFiles) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Importing files...", fontWeight = FontWeight.Bold) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    Text("Parsing and checking duplicates...")
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    importSummaryDialog?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { importSummaryDialog = null },
+            title = { Text("Import Result", fontWeight = FontWeight.Bold) },
+            text = { Text(summary, fontSize = 13.sp, lineHeight = 20.sp) },
+            confirmButton = {
+                Button(onClick = { importSummaryDialog = null }) { Text("OK") }
+            }
+        )
+    }
+
+    categoryToRename?.let { oldName ->
+        AlertDialog(
+            onDismissRequest = { categoryToRename = null },
+            title = { Text("Rename Folder", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameCategoryInput,
+                    onValueChange = { renameCategoryInput = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val trimmed = renameCategoryInput.trim()
+                    when {
+                        trimmed.isBlank() -> Toast.makeText(context, "Folder name cannot be empty", Toast.LENGTH_SHORT).show()
+                        trimmed == oldName -> categoryToRename = null
+                        customCategories.any { it.equals(trimmed, ignoreCase = true) && it != oldName } ->
+                            Toast.makeText(context, "A folder with this name already exists", Toast.LENGTH_SHORT).show()
+                        else -> {
+                            val updatedCats = customCategories.map { if (it == oldName) trimmed else it }
+                            val updatedCfgs = configs.map { cfg ->
+                                if (cfg.categories.contains(oldName)) {
+                                    cfg.copy(categories = (cfg.categories - oldName) + trimmed)
+                                } else cfg
+                            }
+                            customCategories = updatedCats
+                            repo.saveCustomCategories(updatedCats)
+                            configs = updatedCfgs
+                            repo.saveConfigs(updatedCfgs)
+                            if (protocolFilter == oldName) protocolFilter = trimmed
+                            categoryToRename = null
+                            Toast.makeText(context, "Renamed to "$trimmed"", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { categoryToRename = null }) { Text("Cancel") }
             }
         )
     }
@@ -2588,6 +2759,9 @@ fun DashboardScreen(
     lastConnectedAtMs: Long,
     sessionTotalRxBytes: Long,
     sessionTotalTxBytes: Long,
+    jitterMs: Double? = null,
+    packetLossPct: Double? = null,
+    qualityPath: String = "Disconnected",
     liveLatencyMs: Long?,
     connectionQuality: ConnectionQuality,
     isTestingPing: Boolean,
@@ -2993,7 +3167,37 @@ fun DashboardScreen(
             )
         }
 
+        Spacer(Modifier.height(12.dp))
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            val jitterLabel = jitterMs?.let { String.format(java.util.Locale.US, "%.1f ms", it) } ?: "N/A"
+            val lossLabel = packetLossPct?.let { String.format(java.util.Locale.US, "%.0f%%", it) } ?: "N/A"
+            MetricCard(
+                title = "Jitter",
+                value = jitterLabel,
+                icon = Icons.Rounded.Timeline,
+                accent = Color(0xFF8B5CF6),
+                modifier = Modifier.weight(1f)
+            )
+            MetricCard(
+                title = "Packet Loss",
+                value = lossLabel,
+                icon = Icons.Rounded.SignalCellularAlt,
+                accent = if ((packetLossPct ?: 0.0) > 10.0) Color(0xFFEF4444) else Color(0xFFF59E0B),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Quality path: $qualityPath",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
     }
 }
 
@@ -3371,6 +3575,7 @@ fun ServersScreen(
     onProtocolFilterChange: (String) -> Unit,
     onCreateCategoryClick: () -> Unit,
     onDeleteCategoryClick: (String) -> Unit,
+    onRenameCategoryClick: (String) -> Unit,
     onTogglePin: (V2RayConfig) -> Unit,
     onShareQr: (V2RayConfig) -> Unit,
     onToggleFavorite: (V2RayConfig) -> Unit,
@@ -3607,13 +3812,25 @@ fun ServersScreen(
                         } else null,
                         trailingIcon = if (isCustom) {
                             {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Delete Category",
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .clickable { onDeleteCategoryClick(proto) }
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Rename Folder",
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { onRenameCategoryClick(proto) }
+                                    )
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Delete Folder",
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable { onDeleteCategoryClick(proto) }
+                                    )
+                                }
                             }
                         } else null,
                         label = { Text(label, fontSize = 12.sp) }
@@ -4259,33 +4476,13 @@ fun SettingsScreen(
         }
 
         Surface(
-            onClick = onOpenSubs,
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("Manage Subscriptions", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Add or update subscription links", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                }
-            }
-        }
-
-        Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Text("Nuvix VPN v1.3.0", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Nuvix VPN v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
                     "Material You • One UI Inspired • Weighted Privacy Diagnostics",
                     fontSize = 12.sp,

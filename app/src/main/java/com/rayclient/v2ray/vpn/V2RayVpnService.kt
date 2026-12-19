@@ -77,6 +77,7 @@ class V2RayVpnService : VpnService() {
                 _activeServerName.value = remark
                 startForegroundNotification("Connecting to $remark...")
                 NuvixWidgetProvider.updateAllWidgets(this)
+        NuvixTileService.requestTileUpdate(this)
                 serviceScope.launch {
                     startVpn(xrayJson, remark, engine)
                 }
@@ -93,6 +94,7 @@ class V2RayVpnService : VpnService() {
             _connectionQuality.value = ConnectionQuality.IDLE
             _liveLatencyMs.value = null
             NuvixWidgetProvider.updateAllWidgets(this)
+        NuvixTileService.requestTileUpdate(this)
 
             if (engine == "singbox") {
                 SingBoxManager.startProcess(this, configPayload, V2RayConfigParser.SOCKS_PORT)
@@ -163,6 +165,7 @@ class V2RayVpnService : VpnService() {
             _statusMessage.value = "Connected to $remark"
             startForegroundNotification("Connected: $remark")
             NuvixWidgetProvider.updateAllWidgets(this)
+        NuvixTileService.requestTileUpdate(this)
             startStatsLoop()
             startQualityMonitorLoop()
         } catch (e: Exception) {
@@ -171,6 +174,7 @@ class V2RayVpnService : VpnService() {
             _connectedSinceMs.value = 0L
             _connectionQuality.value = ConnectionQuality.POOR
             NuvixWidgetProvider.updateAllWidgets(this)
+        NuvixTileService.requestTileUpdate(this)
             stopVpn()
         }
     }
@@ -285,6 +289,7 @@ class V2RayVpnService : VpnService() {
             _statusMessage.value = "Disconnected"
         }
         NuvixWidgetProvider.updateAllWidgets(this)
+        NuvixTileService.requestTileUpdate(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -333,9 +338,9 @@ class V2RayVpnService : VpnService() {
         }
 
         val notification = builder
-            .setContentTitle("Nuvix VPN")
+            .setContentTitle("${_activeServerName.value.ifBlank { "Nuvix VPN" }} • ${if (activeEngine == "singbox") "SING-BOX" else "XRAY"}")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(com.rayclient.v2ray.R.drawable.ic_stat_nuvix)
             .setContentIntent(openIntent)
             .addAction(
                 Notification.Action.Builder(
