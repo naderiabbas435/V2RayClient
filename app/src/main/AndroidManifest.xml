@@ -112,6 +112,15 @@
                 android:value="vpn" />
         </service>
 
+        <service
+            android:name="de.blinkt.openvpn.core.keepVPNAlive"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name="de.blinkt.openvpn.core.OpenVPNStatusService"
+            android:exported="false" />
+
         <receiver
             android:name=".widget.NuvixWidgetProvider"
             android:exported="true">
