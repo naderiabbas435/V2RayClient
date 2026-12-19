@@ -2226,7 +2226,7 @@ fun NuvixApp(
                             repo.saveConfigs(updatedCfgs)
                             if (protocolFilter == oldName) protocolFilter = trimmed
                             categoryToRename = null
-                            Toast.makeText(context, "Renamed to "$trimmed"", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Renamed to \"$trimmed\"", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }) { Text("Save") }

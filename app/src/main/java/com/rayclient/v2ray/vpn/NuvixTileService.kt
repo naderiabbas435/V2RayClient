@@ -86,7 +86,7 @@ class NuvixTileService : TileService() {
 
     private fun startConfigViaRouter(context: Context, repo: ConfigRepository, config: V2RayConfig) {
         val engineMode = repo.getEngineMode()
-        val resolution = EngineRouter.resolve(engineMode, config)
+        val resolution = EngineRouter.resolve(config, engineMode)
         if (resolution !is EngineResolution.Ready) {
             openApp()
             return
