@@ -620,6 +620,8 @@ fun NuvixApp(
             }
             ResolvedEngine.OPENVPN -> {
                 stopOtherEnginesExcept(ResolvedEngine.OPENVPN)
+                OpenVpnManager.clearLogs()
+                OpenVpnManager.appendLog("Connect tapped: ${config.remark} (${config.address}:${config.port})")
                 val (savedUser, savedPass) = repo.getOpenVpnCreds(config.id)
                 val u = overrideUser.ifBlank { savedUser }
                 val p = overridePass.ifBlank { savedPass }
@@ -1822,7 +1824,8 @@ fun NuvixApp(
     }
 
     if (showOvpnLogDialog) {
-        val logText = if (OpenVpnManager.logs.isEmpty()) "No OpenVPN logs yet." else OpenVpnManager.logs.joinToString("\n")
+        val ovpnLogs by OpenVpnManager.logsFlow.collectAsState()
+        val logText = if (ovpnLogs.isEmpty()) "No OpenVPN logs yet." else ovpnLogs.joinToString("\n")
         AlertDialog(
             onDismissRequest = { showOvpnLogDialog = false },
             title = { Text("OpenVPN Live Log", fontWeight = FontWeight.Bold) },

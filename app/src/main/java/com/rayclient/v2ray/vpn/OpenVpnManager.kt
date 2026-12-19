@@ -2,7 +2,6 @@ package com.rayclient.v2ray.vpn
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.runtime.mutableStateListOf
 import com.rayclient.v2ray.MainActivity
 import de.blinkt.openvpn.VpnProfile
 import de.blinkt.openvpn.core.ConfigParser
@@ -33,34 +32,26 @@ object OpenVpnManager {
     private val _authRequired = MutableStateFlow(false)
     val authRequired: StateFlow<Boolean> = _authRequired.asStateFlow()
 
-    val logs = mutableStateListOf<String>()
-    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val logBuffer = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val _logsFlow = MutableStateFlow<List<String>>(emptyList())
+    val logsFlow: StateFlow<List<String>> = _logsFlow.asStateFlow()
 
     private var listenersRegistered = false
     private var appContext: Context? = null
     @Volatile private var activeProfileNeedsAuth = false
 
-    private fun appendLog(line: String) {
+    fun appendLog(line: String) {
         if (line.isBlank()) return
-        val block = {
-            logs.add(line)
-            if (logs.size > 250) {
-                logs.removeAt(0)
-            }
+        logBuffer.add(line)
+        while (logBuffer.size > 250) {
+            runCatching { logBuffer.removeAt(0) }
         }
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            block()
-        } else {
-            mainHandler.post { block() }
-        }
+        _logsFlow.value = logBuffer.toList()
     }
 
-    private fun clearLogs() {
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            logs.clear()
-        } else {
-            mainHandler.post { logs.clear() }
-        }
+    fun clearLogs() {
+        logBuffer.clear()
+        _logsFlow.value = emptyList()
     }
 
     private fun normalizeOvpn(raw: String): String {
@@ -291,7 +282,6 @@ object OpenVpnManager {
             _authRequired.value = false
             _vpnState.value = VpnState.CONNECTING
             _statusMessage.value = "Starting OpenVPN..."
-            clearLogs()
             val hasCa = cleanOvpn.contains("<ca>", ignoreCase = true)
             val hasCert = cleanOvpn.contains("<cert>", ignoreCase = true)
             val hasKey = cleanOvpn.contains("<key>", ignoreCase = true)
@@ -317,17 +307,24 @@ object OpenVpnManager {
             var effectiveVp = vp
             val certMissing = vp.mClientCertFilename.isNullOrBlank()
             val keyMissing = vp.mClientKeyFilename.isNullOrBlank()
+            val rawCheckRes = runCatching { vp.checkProfile(context) }.getOrDefault(0)
+            val rawCheckText = runCatching { if (rawCheckRes != 0) context.getString(rawCheckRes) else "" }.getOrDefault("")
+            val checkMentionsCert = rawCheckText.contains("cert", ignoreCase = true) || rawCheckText.contains("key file", ignoreCase = true)
             val needsCertCompat = (certMissing != keyMissing) ||
+                checkMentionsCert ||
                 (certMissing && keyMissing && (
                     vp.mAuthenticationType == VpnProfile.TYPE_CERTIFICATES ||
-                        vp.mAuthenticationType == VpnProfile.TYPE_USERPASS_CERTIFICATES
+                        vp.mAuthenticationType == VpnProfile.TYPE_USERPASS_CERTIFICATES ||
+                        vp.mAuthenticationType == VpnProfile.TYPE_KEYSTORE ||
+                        vp.mAuthenticationType == VpnProfile.TYPE_PKCS12
                     ))
             if (needsCertCompat) {
-                appendLog("WARN: Missing/incomplete client cert/key (certMissing=$certMissing keyMissing=$keyMissing); applying CLIENT_CERT 0 compatibility")
+                appendLog("WARN: Auto-bypassing missing/incomplete client cert (certMissing=$certMissing keyMissing=$keyMissing authType=${vp.mAuthenticationType}) -> CLIENT_CERT 0")
                 val strippedOvpn = cleanOvpn
                     .replace(Regex("(?is)<cert>.*?</cert>"), "")
                     .replace(Regex("(?is)<key>.*?</key>"), "")
-                    .replace(Regex("(?im)^\\s*(cert|key)\\s+.*$"), "")
+                    .replace(Regex("(?is)<pkcs12>.*?</pkcs12>"), "")
+                    .replace(Regex("(?im)^\\s*(cert|key|pkcs12)\\s+.*$"), "")
                     .trim() + "\nsetenv CLIENT_CERT 0\n"
                 val cp2 = ConfigParser()
                 cp2.parseConfig(StringReader(strippedOvpn))
@@ -336,9 +333,10 @@ object OpenVpnManager {
                 vp2.mProfileCreator = context.packageName
                 vp2.mClientCertFilename = null
                 vp2.mClientKeyFilename = null
+                vp2.mAlias = null
                 if (username.isNotBlank()) vp2.mUsername = username
                 if (password.isNotBlank()) vp2.mPassword = password
-                if (vp2.mAuthenticationType == VpnProfile.TYPE_USERPASS_CERTIFICATES || vp2.mAuthenticationType == VpnProfile.TYPE_CERTIFICATES) {
+                if (vp2.mAuthenticationType != VpnProfile.TYPE_USERPASS) {
                     vp2.mAuthenticationType = VpnProfile.TYPE_USERPASS
                 }
                 val curCustom = vp2.mCustomConfigOptions ?: ""
@@ -349,7 +347,7 @@ object OpenVpnManager {
                 effectiveVp = vp2
                 appendLog(
                     "Reparsed: authType=${effectiveVp.mAuthenticationType} ca=${describeSource(effectiveVp.mCaFilename)} " +
-                        "cert=${describeSource(effectiveVp.mClientCertFilename)} key=${describeSource(effectiveVp.mClientKeyFilename)}"
+                        "cert=${describeSource(effectiveVp.mClientCertFilename)} key=${describeSource(effectiveVp.mClientKeyFilename)} custom=${effectiveVp.mUseCustomConfig}"
                 )
             }
 
