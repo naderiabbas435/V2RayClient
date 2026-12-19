@@ -57,9 +57,9 @@ object OpenVpnManager {
 
     private fun clearLogs() {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            clearLogs()
+            logs.clear()
         } else {
-            mainHandler.post { clearLogs() }
+            mainHandler.post { logs.clear() }
         }
     }
 
