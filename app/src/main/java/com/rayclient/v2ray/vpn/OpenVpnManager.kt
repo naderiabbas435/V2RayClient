@@ -319,7 +319,7 @@ object OpenVpnManager {
                 appendLog("WARN: Orphaned <cert> without <key>; stripping <cert> and setting CLIENT_CERT 0 (OpenVPN Connect compatibility)")
                 val strippedOvpn = cleanOvpn
                     .replace(Regex("(?is)<cert>.*?</cert>"), "")
-                    .replace(Regex("(?im)^\s*(cert|key)\s+.*$"), "")
+                    .replace(Regex("(?im)^\\s*(cert|key)\\s+.*$"), "")
                     .trim() + "\nsetenv CLIENT_CERT 0\n"
                 val cp2 = ConfigParser()
                 cp2.parseConfig(StringReader(strippedOvpn))
