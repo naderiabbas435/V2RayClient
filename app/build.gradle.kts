@@ -11,8 +11,8 @@ android {
         applicationId = "com.rayclient.v2ray"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "3.0.2"
+        versionCode = 44
+        versionName = "3.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -82,7 +82,7 @@ dependencies {
     implementation("com.wgtunnel:backend:1.9.9")
     implementation("com.wgtunnel:backend-android-jni:1.9.9")
 
-    implementation("com.github.nizwar:openvpn_library:ccd61bc39b")
+    implementation("com.github.nizwar:openvpn_library:b556517829")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

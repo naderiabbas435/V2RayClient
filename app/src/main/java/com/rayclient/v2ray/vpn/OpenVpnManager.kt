@@ -37,6 +37,19 @@ object OpenVpnManager {
 
     private var listenersRegistered = false
     private var appContext: Context? = null
+    @Volatile private var activeProfileNeedsAuth = false
+
+    private fun hasAuthUserPass(ovpnText: String): Boolean {
+        for (rawLine in ovpnText.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
+            val tokens = line.split(Regex("\\s+"))
+            if (tokens.firstOrNull()?.equals("auth-user-pass", ignoreCase = true) == true) {
+                return true
+            }
+        }
+        return false
+    }
 
     private val stateListener: VpnStatus.StateListener = java.lang.reflect.Proxy.newProxyInstance(
         VpnStatus.StateListener::class.java.classLoader,
@@ -63,9 +76,16 @@ object OpenVpnManager {
                 }
                 ConnectionStatus.LEVEL_AUTH_FAILED -> {
                     _vpnState.value = VpnState.ERROR
-                    _statusMessage.value = "OpenVPN authentication failed"
+                    _statusMessage.value = if (activeProfileNeedsAuth) {
+                        "OpenVPN authentication failed"
+                    } else {
+                        "OpenVPN rejected by server (AUTH_FAILED)"
+                    }
                     _connectedSinceMs.value = 0L
-                    _authRequired.value = true
+                    logs.add("STATE: AUTH_FAILED (needsAuth=$activeProfileNeedsAuth)")
+                    if (activeProfileNeedsAuth) {
+                        _authRequired.value = true
+                    }
                 }
                 ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED,
                 ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
@@ -110,7 +130,7 @@ object OpenVpnManager {
             if (logs.size > 250) {
                 logs.removeAt(0)
             }
-            if (line.contains("AUTH_FAILED", ignoreCase = true)) {
+            if (line.contains("AUTH_FAILED", ignoreCase = true) && activeProfileNeedsAuth) {
                 _authRequired.value = true
             }
         }
@@ -154,6 +174,7 @@ object OpenVpnManager {
             _statusMessage.value = "Disconnected"
         }
         _authRequired.value = false
+        activeProfileNeedsAuth = false
     }
 
     fun clearAuthRequired() {
@@ -169,11 +190,13 @@ object OpenVpnManager {
     ): Result<Unit> {
         init(context)
         return try {
+            val profileNeedsAuth = hasAuthUserPass(ovpnText)
+            activeProfileNeedsAuth = profileNeedsAuth
             _authRequired.value = false
             _vpnState.value = VpnState.CONNECTING
             _statusMessage.value = "Starting OpenVPN..."
             logs.clear()
-            logs.add("Parsing .ovpn profile ($profileName)...")
+            logs.add("Parsing .ovpn profile ($profileName)... [auth-user-pass=$profileNeedsAuth]")
 
             val cp = ConfigParser()
             cp.parseConfig(StringReader(ovpnText))
@@ -189,10 +212,11 @@ object OpenVpnManager {
             if (checkName != "no_error_found" && checkRes != 0) {
                 val errText = context.getString(checkRes)
                 logs.add("Profile check: $errText")
-                if (errText.contains("user", ignoreCase = true) ||
-                    errText.contains("pass", ignoreCase = true) ||
-                    errText.contains("auth", ignoreCase = true)
-                ) {
+                val isUserPassMissing = checkName.contains("user", ignoreCase = true) ||
+                    checkName.contains("password", ignoreCase = true) ||
+                    errText.contains("username", ignoreCase = true) ||
+                    errText.contains("password", ignoreCase = true)
+                if (profileNeedsAuth && isUserPassMissing && username.isBlank() && password.isBlank()) {
                     _vpnState.value = VpnState.DISCONNECTED
                     _authRequired.value = true
                     return Result.failure(IllegalStateException("AUTH_REQUIRED:$errText"))
@@ -242,6 +266,8 @@ object OpenVpnManager {
         _statusMessage.value = "Disconnected"
         _connectedSinceMs.value = 0L
         _trafficStats.value = TrafficStats()
+        _authRequired.value = false
+        activeProfileNeedsAuth = false
     }
 
     fun measurePing(ovpnText: String, fallbackHost: String, fallbackPort: Int, fallbackProto: String): Long {

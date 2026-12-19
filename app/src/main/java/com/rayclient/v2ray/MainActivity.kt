@@ -1831,11 +1831,18 @@ fun NuvixApp(
                         .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
                         .padding(12.dp)
                 ) {
-                    Text(logText, fontSize = 11.sp, lineHeight = 16.sp)
+                    Text(logText, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace)
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showOvpnLogDialog = false }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("OpenVPN Log", logText))
+                    Toast.makeText(context, "OpenVPN log copied", Toast.LENGTH_SHORT).show()
+                }) { Text("Copy") }
             }
         )
     }
@@ -2724,10 +2731,12 @@ fun DashboardScreen(
                             }
                             Text(
                                 text = activeText,
-                                modifier = (if (activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
-                                    Modifier.clickable { onOpenWgLog() }
-                                } else {
-                                    Modifier
+                                modifier = (when {
+                                    activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol) ->
+                                        Modifier.clickable { onOpenWgLog() }
+                                    activeConfig != null && activeConfig.protocol.equals("OPENVPN", ignoreCase = true) ->
+                                        Modifier.clickable { onOpenOvpnLog() }
+                                    else -> Modifier
                                 }).padding(horizontal = 12.dp, vertical = 5.dp),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
