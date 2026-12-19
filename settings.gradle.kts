@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "NuvixVPN"
 include(":app")
+include(":vpnLib")

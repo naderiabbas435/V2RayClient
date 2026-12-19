@@ -128,6 +128,23 @@ jobs:
           cp -r libs/* "${GITHUB_WORKSPACE}/app/src/main/jniLibs/"
           ls -R "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
 
+      - name: Fetch vpnLib (ics-openvpn v0.7.69)
+        run: |
+          rm -rf vpnLib
+          git clone --depth 1 https://github.com/hoang-rio/vpnLib.git vpnLib
+          python3 - << 'PYEOF'
+          p = "vpnLib/build.gradle"
+          with open(p, "r", encoding="utf-8") as f:
+              txt = f.read()
+          txt = txt.replace("compileSdk = project.ext.compileSdkVersion", "compileSdk = 37")
+          txt = txt.replace("minSdkVersion project.ext.minSdkVersion", "minSdk 26")
+          txt = txt.replace("targetSdkVersion project.ext.targetSdkVersion", "targetSdk 35")
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(txt)
+          print("Patched vpnLib/build.gradle:")
+          print(txt)
+          PYEOF
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
