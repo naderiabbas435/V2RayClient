@@ -34,10 +34,34 @@ object OpenVpnManager {
     val authRequired: StateFlow<Boolean> = _authRequired.asStateFlow()
 
     val logs = mutableStateListOf<String>()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private var listenersRegistered = false
     private var appContext: Context? = null
     @Volatile private var activeProfileNeedsAuth = false
+
+    private fun appendLog(line: String) {
+        if (line.isBlank()) return
+        val block = {
+            logs.add(line)
+            if (logs.size > 250) {
+                logs.removeAt(0)
+            }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
+    private fun clearLogs() {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            clearLogs()
+        } else {
+            mainHandler.post { clearLogs() }
+        }
+    }
 
     private fun normalizeOvpn(raw: String): String {
         var text = raw
@@ -48,6 +72,20 @@ object OpenVpnManager {
         for (tag in tags) {
             text = text.replace(Regex("(?i)\\s*<$tag>\\s*"), "\n<$tag>\n")
             text = text.replace(Regex("(?i)\\s*</$tag>\\s*"), "\n</$tag>\n")
+        }
+        // Some exported .ovpn files accidentally place the private key inside <cert>
+        if (!text.contains("<key>", ignoreCase = true) && text.contains("<cert>", ignoreCase = true)) {
+            val certMatch = Regex("(?is)<cert>(.*?)</cert>").find(text)
+            val keyRegex = Regex("(?is)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----)")
+            val keyMatch = certMatch?.groupValues?.getOrNull(1)?.let { keyRegex.find(it) }
+            if (keyMatch != null) {
+                val extractedKey = keyMatch.groupValues[1].trim()
+                val cleanedCertBody = certMatch.groupValues[1].replace(keyMatch.value, "").trim()
+                text = text.replaceRange(
+                    certMatch.range,
+                    "<cert>\n$cleanedCertBody\n</cert>\n<key>\n$extractedKey\n</key>"
+                )
+            }
         }
         return text.trim() + "\n"
     }
@@ -133,7 +171,7 @@ object OpenVpnManager {
                         "OpenVPN rejected by server (AUTH_FAILED)"
                     }
                     _connectedSinceMs.value = 0L
-                    logs.add("STATE: AUTH_FAILED (needsAuth=$activeProfileNeedsAuth)")
+                    appendLog("STATE: AUTH_FAILED (needsAuth=$activeProfileNeedsAuth)")
                     if (activeProfileNeedsAuth) {
                         _authRequired.value = true
                     }
@@ -177,10 +215,7 @@ object OpenVpnManager {
             logItem.toString()
         }
         if (line.isNotBlank()) {
-            logs.add(line)
-            if (logs.size > 250) {
-                logs.removeAt(0)
-            }
+            appendLog(line)
             if (line.contains("AUTH_FAILED", ignoreCase = true) && activeProfileNeedsAuth) {
                 _authRequired.value = true
             }
@@ -189,7 +224,7 @@ object OpenVpnManager {
                 val lineNo = optErrMatch.groupValues[1].toIntOrNull()
                 if (lineNo != null) {
                     inspectAndroidConfLine(ctx, lineNo)?.let { detail ->
-                        logs.add("DIAG: $detail")
+                        appendLog("DIAG: $detail")
                     }
                 }
             }
@@ -256,22 +291,22 @@ object OpenVpnManager {
             _authRequired.value = false
             _vpnState.value = VpnState.CONNECTING
             _statusMessage.value = "Starting OpenVPN..."
-            logs.clear()
+            clearLogs()
             val hasCa = cleanOvpn.contains("<ca>", ignoreCase = true)
             val hasCert = cleanOvpn.contains("<cert>", ignoreCase = true)
             val hasKey = cleanOvpn.contains("<key>", ignoreCase = true)
             val hasTlsAuth = cleanOvpn.contains("<tls-auth>", ignoreCase = true)
             val hasTlsCrypt = cleanOvpn.contains("<tls-crypt>", ignoreCase = true)
             val hasKeyLine = Regex("(?m)^\\s*key(\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(cleanOvpn)
-            logs.add("Parsing .ovpn profile ($profileName)... [auth-user-pass=$profileNeedsAuth]")
-            logs.add("Sections: ca=$hasCa cert=$hasCert key=$hasKey tls-auth=$hasTlsAuth tls-crypt=$hasTlsCrypt keyDirective=$hasKeyLine")
+            appendLog("Parsing .ovpn profile ($profileName)... [auth-user-pass=$profileNeedsAuth]")
+            appendLog("Sections: ca=$hasCa cert=$hasCert key=$hasKey tls-auth=$hasTlsAuth tls-crypt=$hasTlsCrypt keyDirective=$hasKeyLine")
 
             val cp = ConfigParser()
             cp.parseConfig(StringReader(cleanOvpn))
             val vp: VpnProfile = cp.convertProfile()
             vp.mName = profileName.ifBlank { "OpenVPN" }
             vp.mProfileCreator = context.packageName
-            logs.add(
+            appendLog(
                 "Parsed: authType=${vp.mAuthenticationType} ca=${describeSource(vp.mCaFilename)} " +
                     "cert=${describeSource(vp.mClientCertFilename)} key=${describeSource(vp.mClientKeyFilename)}"
             )
@@ -279,11 +314,19 @@ object OpenVpnManager {
             if (username.isNotBlank()) vp.mUsername = username
             if (password.isNotBlank()) vp.mPassword = password
 
+            if (!vp.mClientCertFilename.isNullOrBlank() && vp.mClientKeyFilename.isNullOrBlank()) {
+                val msg = "Incomplete .ovpn: has <cert> but missing <key> private key"
+                appendLog("ERROR: $msg")
+                _vpnState.value = VpnState.ERROR
+                _statusMessage.value = msg
+                return Result.failure(IllegalStateException(msg))
+            }
+
             val checkRes = vp.checkProfile(context)
             val checkName = runCatching { context.resources.getResourceEntryName(checkRes) }.getOrDefault("")
             if (checkName != "no_error_found" && checkRes != 0) {
                 val errText = context.getString(checkRes)
-                logs.add("Profile check: $errText")
+                appendLog("Profile check: $errText")
                 val isUserPassMissing = checkName.contains("user", ignoreCase = true) ||
                     checkName.contains("password", ignoreCase = true) ||
                     errText.contains("username", ignoreCase = true) ||
@@ -301,7 +344,7 @@ object OpenVpnManager {
         } catch (e: Exception) {
             _vpnState.value = VpnState.ERROR
             _statusMessage.value = e.message ?: "OpenVPN start failed"
-            logs.add("ERROR: ${e.message}")
+            appendLog("ERROR: ${e.message}")
             Result.failure(e)
         }
     }

@@ -623,17 +623,21 @@ fun NuvixApp(
                 val (savedUser, savedPass) = repo.getOpenVpnCreds(config.id)
                 val u = overrideUser.ifBlank { savedUser }
                 val p = overridePass.ifBlank { savedPass }
-                val res = runCatching {
-                    OpenVpnManager.start(context, config.remark, config.xrayJson, u, p)
-                }.getOrElse { Result.failure(it) }
-                res.onFailure { err ->
-                    if (err.message?.startsWith("AUTH_REQUIRED:") == true) {
-                        ovpnAuthUser = u
-                        ovpnAuthPass = p
-                        ovpnAuthError = err.message?.removePrefix("AUTH_REQUIRED:")
-                        ovpnAuthTarget = config
-                    } else {
-                        Toast.makeText(context, err.message ?: "OpenVPN error", Toast.LENGTH_LONG).show()
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching {
+                            OpenVpnManager.start(context, config.remark, config.xrayJson, u, p)
+                        }.getOrElse { Result.failure(it) }
+                    }
+                    res.onFailure { err ->
+                        if (err.message?.startsWith("AUTH_REQUIRED:") == true) {
+                            ovpnAuthUser = u
+                            ovpnAuthPass = p
+                            ovpnAuthError = err.message?.removePrefix("AUTH_REQUIRED:")
+                            ovpnAuthTarget = config
+                        } else {
+                            Toast.makeText(context, err.message ?: "OpenVPN error", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
