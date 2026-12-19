@@ -54,28 +54,78 @@ object OpenVpnManager {
         _logsFlow.value = emptyList()
     }
 
+    private fun removeXmlSection(text: String, tag: String): String {
+        val openTag = "<$tag>"
+        val closeTag = "</$tag>"
+        var out = text
+        var guard = 0
+        while (guard++ < 20) {
+            val start = out.indexOf(openTag, ignoreCase = true)
+            if (start < 0) break
+            val end = out.indexOf(closeTag, start + openTag.length, ignoreCase = true)
+            out = if (end >= 0) {
+                out.removeRange(start, end + closeTag.length)
+            } else {
+                out.substring(0, start)
+            }
+        }
+        return out
+    }
+
+    private fun stripCertKeyLines(text: String): String {
+        var cleaned = removeXmlSection(text, "cert")
+        cleaned = removeXmlSection(cleaned, "key")
+        cleaned = removeXmlSection(cleaned, "pkcs12")
+        val sb = StringBuilder(cleaned.length + 32)
+        for (rawLine in cleaned.lines()) {
+            val t = rawLine.trim()
+            val low = t.lowercase()
+            if (low.startsWith("cert ") || low.startsWith("cert\t") || low == "cert" ||
+                low.startsWith("key ") || low.startsWith("key\t") || low == "key" ||
+                low.startsWith("pkcs12 ") || low.startsWith("pkcs12\t") || low == "pkcs12"
+            ) {
+                continue
+            }
+            sb.append(rawLine).append('\n')
+        }
+        sb.append("setenv CLIENT_CERT 0\n")
+        return sb.toString()
+    }
+
     private fun normalizeOvpn(raw: String): String {
-        var text = raw
-            .replace(Regex("[\uFEFF\u200B\u200C\u200D\u200E\u200F]"), "")
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
+        val invisible = setOf('\uFEFF', '\u200B', '\u200C', '\u200D', '\u200E', '\u200F')
+        var text = buildString(raw.length) {
+            for (ch in raw) {
+                if (ch !in invisible) append(ch)
+            }
+        }.replace("\r\n", "\n").replace("\r", "\n")
+
         val tags = listOf("ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2", "dh", "secret", "pkcs12", "extra-certs")
         for (tag in tags) {
-            text = text.replace(Regex("(?i)\\s*<$tag>\\s*"), "\n<$tag>\n")
-            text = text.replace(Regex("(?i)\\s*</$tag>\\s*"), "\n</$tag>\n")
+            text = text.replace("<$tag>", "\n<$tag>\n", ignoreCase = true)
+            text = text.replace("</$tag>", "\n</$tag>\n", ignoreCase = true)
         }
-        // Some exported .ovpn files accidentally place the private key inside <cert>
+
+        // Fast O(n) extraction if private key was accidentally placed inside <cert>
         if (!text.contains("<key>", ignoreCase = true) && text.contains("<cert>", ignoreCase = true)) {
-            val certMatch = Regex("(?is)<cert>(.*?)</cert>").find(text)
-            val keyRegex = Regex("(?is)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----)")
-            val keyMatch = certMatch?.groupValues?.getOrNull(1)?.let { keyRegex.find(it) }
-            if (keyMatch != null) {
-                val extractedKey = keyMatch.groupValues[1].trim()
-                val cleanedCertBody = certMatch.groupValues[1].replace(keyMatch.value, "").trim()
-                text = text.replaceRange(
-                    certMatch.range,
-                    "<cert>\n$cleanedCertBody\n</cert>\n<key>\n$extractedKey\n</key>"
-                )
+            val cs = text.indexOf("<cert>", ignoreCase = true)
+            val ce = text.indexOf("</cert>", cs + 6, ignoreCase = true)
+            if (cs >= 0 && ce > cs) {
+                val body = text.substring(cs + 6, ce)
+                val pkStart = body.indexOf("-----BEGIN ")
+                val pkTypeEnd = if (pkStart >= 0) body.indexOf("PRIVATE KEY-----", pkStart) else -1
+                if (pkStart >= 0 && pkTypeEnd > pkStart) {
+                    val pkEndMarker = body.indexOf("-----END ", pkTypeEnd)
+                    val pkEnd = if (pkEndMarker >= 0) body.indexOf("PRIVATE KEY-----", pkEndMarker) else -1
+                    if (pkEnd > pkEndMarker) {
+                        val pkFinish = pkEnd + "PRIVATE KEY-----".length
+                        val extractedKey = body.substring(pkStart, pkFinish).trim()
+                        val cleanedCert = body.removeRange(pkStart, pkFinish).trim()
+                        text = text.substring(0, cs) +
+                            "<cert>\n$cleanedCert\n</cert>\n<key>\n$extractedKey\n</key>" +
+                            text.substring(ce + 7)
+                    }
+                }
             }
         }
         return text.trim() + "\n"
@@ -274,9 +324,11 @@ object OpenVpnManager {
         username: String = "",
         password: String = ""
     ): Result<Unit> {
+        appendLog("start() entered (ovpnLen=${ovpnText.length})")
         init(context)
         return try {
             val cleanOvpn = normalizeOvpn(ovpnText)
+            appendLog("normalized (len=${cleanOvpn.length})")
             val profileNeedsAuth = hasAuthUserPass(cleanOvpn)
             activeProfileNeedsAuth = profileNeedsAuth
             _authRequired.value = false
@@ -320,12 +372,7 @@ object OpenVpnManager {
                     ))
             if (needsCertCompat) {
                 appendLog("WARN: Auto-bypassing missing/incomplete client cert (certMissing=$certMissing keyMissing=$keyMissing authType=${vp.mAuthenticationType}) -> CLIENT_CERT 0")
-                val strippedOvpn = cleanOvpn
-                    .replace(Regex("(?is)<cert>.*?</cert>"), "")
-                    .replace(Regex("(?is)<key>.*?</key>"), "")
-                    .replace(Regex("(?is)<pkcs12>.*?</pkcs12>"), "")
-                    .replace(Regex("(?im)^\\s*(cert|key|pkcs12)\\s+.*$"), "")
-                    .trim() + "\nsetenv CLIENT_CERT 0\n"
+                val strippedOvpn = stripCertKeyLines(cleanOvpn)
                 val cp2 = ConfigParser()
                 cp2.parseConfig(StringReader(strippedOvpn))
                 val vp2: VpnProfile = cp2.convertProfile()
