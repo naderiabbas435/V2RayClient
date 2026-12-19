@@ -1818,11 +1818,11 @@ fun NuvixApp(
     }
 
     if (showOvpnLogDialog) {
+        val logText = if (OpenVpnManager.logs.isEmpty()) "No OpenVPN logs yet." else OpenVpnManager.logs.joinToString("\n")
         AlertDialog(
             onDismissRequest = { showOvpnLogDialog = false },
             title = { Text("OpenVPN Live Log", fontWeight = FontWeight.Bold) },
             text = {
-                val logText = if (OpenVpnManager.logs.isEmpty()) "No OpenVPN logs yet." else OpenVpnManager.logs.joinToString("\n")
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
