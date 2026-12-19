@@ -414,6 +414,29 @@ object OpenVpnManager {
                 }
             }
 
+            // Speed up OpenVPN 2.7 / OpenSSL 4.1.0 connection & dead-IP rotation
+            // Classic TLS groups avoid oversized X25519MLKEM768 ClientHello stalls on middleboxes/older servers.
+            val existingCustom = effectiveVp.mCustomConfigOptions ?: ""
+            val lowerOvpn = cleanOvpn.lowercase()
+            val extraOpts = mutableListOf<String>()
+            if (!lowerOvpn.contains("tls-groups") && !existingCustom.contains("tls-groups", ignoreCase = true)) {
+                extraOpts.add("tls-groups X25519:secp256r1")
+            }
+            if (!lowerOvpn.contains("hand-window") && !existingCustom.contains("hand-window", ignoreCase = true)) {
+                extraOpts.add("hand-window 12")
+            }
+            if (!lowerOvpn.contains("connect-timeout") && !existingCustom.contains("connect-timeout", ignoreCase = true)) {
+                extraOpts.add("connect-timeout 6")
+            }
+            if (!lowerOvpn.contains("connect-retry ") && !existingCustom.contains("connect-retry ", ignoreCase = true)) {
+                extraOpts.add("connect-retry 1 2")
+            }
+            if (extraOpts.isNotEmpty()) {
+                effectiveVp.mCustomConfigOptions = (existingCustom.trim() + "\n" + extraOpts.joinToString("\n")).trim()
+                effectiveVp.mUseCustomConfig = true
+                appendLog("Tuning: ${extraOpts.joinToString(", ")}")
+            }
+
             appendLog("Launching OpenVPN (ics-openvpn v0.7.69)...")
             ProfileManager.setTemporaryProfile(context, effectiveVp)
             launchOpenVpnSafe(effectiveVp, context)
