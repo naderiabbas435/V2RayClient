@@ -39,16 +39,67 @@ object OpenVpnManager {
     private var appContext: Context? = null
     @Volatile private var activeProfileNeedsAuth = false
 
+    private fun normalizeOvpn(raw: String): String {
+        var text = raw
+            .replace(Regex("[\uFEFF\u200B\u200C\u200D\u200E\u200F]"), "")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        val tags = listOf("ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2", "dh", "secret", "pkcs12", "extra-certs")
+        for (tag in tags) {
+            text = text.replace(Regex("(?i)\\s*<$tag>\\s*"), "\n<$tag>\n")
+            text = text.replace(Regex("(?i)\\s*</$tag>\\s*"), "\n</$tag>\n")
+        }
+        return text.trim() + "\n"
+    }
+
     private fun hasAuthUserPass(ovpnText: String): Boolean {
+        var inBlock = false
         for (rawLine in ovpnText.lines()) {
             val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
+            if (line.startsWith("<") && line.endsWith(">")) {
+                inBlock = !line.startsWith("</")
+                continue
+            }
+            if (inBlock || line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
             val tokens = line.split(Regex("\\s+"))
             if (tokens.firstOrNull()?.equals("auth-user-pass", ignoreCase = true) == true) {
                 return true
             }
         }
         return false
+    }
+
+    private fun describeSource(value: String?): String = when {
+        value.isNullOrBlank() -> "none"
+        value.startsWith("[[INLINE]]") -> "inline(${value.length}ch)"
+        else -> "file"
+    }
+
+    private fun inspectAndroidConfLine(context: Context, lineNo: Int): String? {
+        return try {
+            val f = java.io.File(context.cacheDir, "android.conf")
+            if (!f.exists()) return null
+            val lines = f.readLines()
+            val idx = lineNo - 1
+            if (idx !in lines.indices) return null
+            val raw = lines[idx].trim()
+            val tokens = raw.split(Regex("\\s+"))
+            val head = tokens.firstOrNull().orEmpty()
+            val argCount = (tokens.size - 1).coerceAtLeast(0)
+            val safeArg = if (head.equals("key", true) || head.equals("cert", true) || head.equals("ca", true) || head.equals("secret", true)) {
+                val second = tokens.getOrNull(1).orEmpty()
+                when {
+                    second.isEmpty() -> "<missing-arg>"
+                    second.startsWith("[[INLINE]]") -> "<inline>"
+                    else -> "<path len=${second.length}>"
+                }
+            } else {
+                "<args=$argCount>"
+            }
+            "android.conf:$lineNo -> '$head' $safeArg"
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private val stateListener: VpnStatus.StateListener = java.lang.reflect.Proxy.newProxyInstance(
@@ -133,6 +184,15 @@ object OpenVpnManager {
             if (line.contains("AUTH_FAILED", ignoreCase = true) && activeProfileNeedsAuth) {
                 _authRequired.value = true
             }
+            val optErrMatch = Regex("android\\.conf:(\\d+):").find(line)
+            if (optErrMatch != null && ctx != null) {
+                val lineNo = optErrMatch.groupValues[1].toIntOrNull()
+                if (lineNo != null) {
+                    inspectAndroidConfLine(ctx, lineNo)?.let { detail ->
+                        logs.add("DIAG: $detail")
+                    }
+                }
+            }
         }
     }
 
@@ -190,19 +250,31 @@ object OpenVpnManager {
     ): Result<Unit> {
         init(context)
         return try {
-            val profileNeedsAuth = hasAuthUserPass(ovpnText)
+            val cleanOvpn = normalizeOvpn(ovpnText)
+            val profileNeedsAuth = hasAuthUserPass(cleanOvpn)
             activeProfileNeedsAuth = profileNeedsAuth
             _authRequired.value = false
             _vpnState.value = VpnState.CONNECTING
             _statusMessage.value = "Starting OpenVPN..."
             logs.clear()
+            val hasCa = cleanOvpn.contains("<ca>", ignoreCase = true)
+            val hasCert = cleanOvpn.contains("<cert>", ignoreCase = true)
+            val hasKey = cleanOvpn.contains("<key>", ignoreCase = true)
+            val hasTlsAuth = cleanOvpn.contains("<tls-auth>", ignoreCase = true)
+            val hasTlsCrypt = cleanOvpn.contains("<tls-crypt>", ignoreCase = true)
+            val hasKeyLine = Regex("(?m)^\\s*key(\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(cleanOvpn)
             logs.add("Parsing .ovpn profile ($profileName)... [auth-user-pass=$profileNeedsAuth]")
+            logs.add("Sections: ca=$hasCa cert=$hasCert key=$hasKey tls-auth=$hasTlsAuth tls-crypt=$hasTlsCrypt keyDirective=$hasKeyLine")
 
             val cp = ConfigParser()
-            cp.parseConfig(StringReader(ovpnText))
+            cp.parseConfig(StringReader(cleanOvpn))
             val vp: VpnProfile = cp.convertProfile()
             vp.mName = profileName.ifBlank { "OpenVPN" }
             vp.mProfileCreator = context.packageName
+            logs.add(
+                "Parsed: authType=${vp.mAuthenticationType} ca=${describeSource(vp.mCaFilename)} " +
+                    "cert=${describeSource(vp.mClientCertFilename)} key=${describeSource(vp.mClientKeyFilename)}"
+            )
 
             if (username.isNotBlank()) vp.mUsername = username
             if (password.isNotBlank()) vp.mPassword = password
