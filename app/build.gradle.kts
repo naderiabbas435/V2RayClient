@@ -11,8 +11,8 @@ android {
         applicationId = "com.rayclient.v2ray"
         minSdk = 26
         targetSdk = 35
-        versionCode = 50
-        versionName = "3.2.1"
+        versionCode = 51
+        versionName = "3.2.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -62,7 +62,7 @@ kotlin {
 
 
 configurations.all {
-    exclude(group = "com.google.crypto.tink", module = "tink-android")
+    exclude(group = "com.google.crypto.tink", module = "tink")
 }
 
 dependencies {
@@ -89,6 +89,7 @@ dependencies {
 
     // OpenVPN Core from upstream ics-openvpn v0.7.69 (OpenVPN 2.8 + OpenSSL 4.1)
     implementation(project(":vpnLib"))
+    implementation("com.google.crypto.tink:tink-android:1.23.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }
