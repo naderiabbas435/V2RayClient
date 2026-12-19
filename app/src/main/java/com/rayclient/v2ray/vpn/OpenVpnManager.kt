@@ -315,10 +315,18 @@ object OpenVpnManager {
             if (password.isNotBlank()) vp.mPassword = password
 
             var effectiveVp = vp
-            if (!vp.mClientCertFilename.isNullOrBlank() && vp.mClientKeyFilename.isNullOrBlank()) {
-                appendLog("WARN: Orphaned <cert> without <key>; stripping <cert> and setting CLIENT_CERT 0 (OpenVPN Connect compatibility)")
+            val certMissing = vp.mClientCertFilename.isNullOrBlank()
+            val keyMissing = vp.mClientKeyFilename.isNullOrBlank()
+            val needsCertCompat = (certMissing != keyMissing) ||
+                (certMissing && keyMissing && (
+                    vp.mAuthenticationType == VpnProfile.TYPE_CERTIFICATES ||
+                        vp.mAuthenticationType == VpnProfile.TYPE_USERPASS_CERTIFICATES
+                    ))
+            if (needsCertCompat) {
+                appendLog("WARN: Missing/incomplete client cert/key (certMissing=$certMissing keyMissing=$keyMissing); applying CLIENT_CERT 0 compatibility")
                 val strippedOvpn = cleanOvpn
                     .replace(Regex("(?is)<cert>.*?</cert>"), "")
+                    .replace(Regex("(?is)<key>.*?</key>"), "")
                     .replace(Regex("(?im)^\\s*(cert|key)\\s+.*$"), "")
                     .trim() + "\nsetenv CLIENT_CERT 0\n"
                 val cp2 = ConfigParser()
@@ -332,6 +340,11 @@ object OpenVpnManager {
                 if (password.isNotBlank()) vp2.mPassword = password
                 if (vp2.mAuthenticationType == VpnProfile.TYPE_USERPASS_CERTIFICATES || vp2.mAuthenticationType == VpnProfile.TYPE_CERTIFICATES) {
                     vp2.mAuthenticationType = VpnProfile.TYPE_USERPASS
+                }
+                val curCustom = vp2.mCustomConfigOptions ?: ""
+                if (!curCustom.contains("CLIENT_CERT", ignoreCase = true)) {
+                    vp2.mCustomConfigOptions = (curCustom.trim() + "\nsetenv CLIENT_CERT 0").trim()
+                    vp2.mUseCustomConfig = true
                 }
                 effectiveVp = vp2
                 appendLog(
@@ -356,13 +369,15 @@ object OpenVpnManager {
                 }
             }
 
+            appendLog("Launching OpenVPN (ics-openvpn v0.7.69)...")
             ProfileManager.setTemporaryProfile(context, effectiveVp)
             launchOpenVpnSafe(effectiveVp, context)
             Result.success(Unit)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            val msg = e.message ?: e::class.java.simpleName
             _vpnState.value = VpnState.ERROR
-            _statusMessage.value = e.message ?: "OpenVPN start failed"
-            appendLog("ERROR: ${e.message}")
+            _statusMessage.value = msg
+            appendLog("ERROR: $msg")
             Result.failure(e)
         }
     }
