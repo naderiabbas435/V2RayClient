@@ -54,16 +54,42 @@ jobs:
               "vazirmatn_medium.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Medium.ttf",
               "vazirmatn_semibold.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-SemiBold.ttf",
               "vazirmatn_bold.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Bold.ttf",
-              "manrope_regular.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/Manrope-Regular.ttf",
-              "manrope_medium.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/Manrope-Medium.ttf",
-              "manrope_semibold.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/Manrope-SemiBold.ttf",
-              "manrope_bold.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/Manrope-Bold.ttf",
+              "manrope_regular.ttf": [
+                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-regular.ttf",
+                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-Regular.ttf",
+                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-Regular.ttf",
+              ],
+              "manrope_medium.ttf": [
+                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-medium.ttf",
+                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-Medium.ttf",
+                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-Medium.ttf",
+              ],
+              "manrope_semibold.ttf": [
+                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-semibold.ttf",
+                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-SemiBold.ttf",
+                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-SemiBold.ttf",
+              ],
+              "manrope_bold.ttf": [
+                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-bold.ttf",
+                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-Bold.ttf",
+                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-Bold.ttf",
+              ],
           }
-          for name, url in fonts.items():
+          for name, urls in fonts.items():
+              url_list = [urls] if isinstance(urls, str) else urls
               out = font_dir / name
-              urllib.request.urlretrieve(url, out)
-              assert out.stat().st_size > 20_000, f"Invalid font downloaded: {name}"
-              print(f"Downloaded {name}: {out.stat().st_size:,} bytes")
+              last_err = None
+              for url in url_list:
+                  try:
+                      urllib.request.urlretrieve(url, out)
+                      if out.stat().st_size > 20_000:
+                          print(f"Downloaded {name}: {out.stat().st_size:,} bytes ({url})")
+                          last_err = None
+                          break
+                  except Exception as e:
+                      last_err = e
+              if last_err is not None or not out.exists() or out.stat().st_size <= 20_000:
+                  raise RuntimeError(f"Failed to download {name}: {last_err}")
           PYEOF
           ls -lh app/src/main/res/font/
 
