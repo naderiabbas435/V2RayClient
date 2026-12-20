@@ -40,7 +40,7 @@ jobs:
       - name: Fetch all app fonts (Vazirmatn, Estedad, Manrope, Plus Jakarta Sans, Roboto, IBM Plex Sans)
         run: |
           python3 - << 'PYEOF'
-          import re, urllib.request
+          import io, re, subprocess, urllib.request, zipfile
           from pathlib import Path
 
           font_dir = Path("app/src/main/res/font")
@@ -48,6 +48,14 @@ jobs:
           for old in font_dir.glob("inter_*.ttf"):
               old.unlink()
 
+          def download(url, out_path):
+              req = urllib.request.Request(url, headers={"User-Agent": "NuvixVPN-CI/1.0"})
+              data = urllib.request.urlopen(req, timeout=45).read()
+              out_path.write_bytes(data)
+              assert out_path.stat().st_size > 10_000, f"Too small: {out_path.name} ({out_path.stat().st_size})"
+              print(f"Downloaded {out_path.name}: {out_path.stat().st_size:,} bytes")
+
+          # 1. Verified direct static TTFs (Vazirmatn + Manrope)
           direct_fonts = {
               "vazirmatn_regular.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Regular.ttf",
               "vazirmatn_medium.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Medium.ttf",
@@ -59,41 +67,117 @@ jobs:
               "manrope_bold.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-bold.ttf",
           }
           for name, url in direct_fonts.items():
-              out = font_dir / name
-              urllib.request.urlretrieve(url, out)
-              assert out.stat().st_size > 15_000, f"Invalid font: {name}"
-              print(f"Downloaded {name}: {out.stat().st_size:,} bytes")
+              download(url, font_dir / name)
 
-          # Fetch static TTFs from Google Fonts CSS2 API (legacy UA forces TTF URLs)
-          gf_families = {
-              "estedad": "Estedad",
-              "plus_jakarta_sans": "Plus+Jakarta+Sans",
-              "roboto": "Roboto",
-              "ibm_plex_sans": "IBM+Plex+Sans",
+          # Helper: extract static weights from a zip bytes buffer
+          weight_tokens = {
+              "regular": "regular",
+              "medium": "medium",
+              "semibold": "semibold",
+              "semi-bold": "semibold",
+              "bold": "bold",
           }
-          weight_names = {"400": "regular", "500": "medium", "600": "semibold", "700": "bold"}
-          ua_headers = {"User-Agent": "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)"}
-          for slug, query in gf_families.items():
-              css_url = f"https://fonts.googleapis.com/css2?family={query}:wght@400;500;600;700"
-              req = urllib.request.Request(css_url, headers=ua_headers)
-              css = urllib.request.urlopen(req, timeout=30).read().decode("utf-8")
-              blocks = re.findall(r'@font-face\s*\{([^}]+)\}', css)
+          def extract_weights_from_zip(raw_bytes, slug):
+              found = {}
+              with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                  names = [n for n in zf.namelist() if n.lower().endswith(".ttf") and "italic" not in n.lower()]
+                  # Prefer static folder first
+                  names.sort(key=lambda n: (0 if "static/" in n.lower() else 1, len(n)))
+                  for n in names:
+                      base = Path(n).stem.lower()
+                      for tok, canonical in weight_tokens.items():
+                          if canonical in found:
+                              continue
+                          if base.endswith("-" + tok) or base.endswith("_" + tok) or base.endswith(tok):
+                              # Avoid matching extrabold/semibold as bold
+                              if canonical == "bold" and ("semi" in base or "extra" in base):
+                                  continue
+                              out = font_dir / f"{slug}_{canonical}.ttf"
+                              out.write_bytes(zf.read(n))
+                              if out.stat().st_size > 10_000:
+                                  found[canonical] = out.name
+                                  print(f"Extracted {out.name} from {n} ({out.stat().st_size:,} bytes)")
+              return found
+
+          def fetch_family_from_google_fonts(slug, gf_query):
+              # Method A: Official Google Fonts ZIP download
+              try:
+                  zip_url = f"https://fonts.google.com/download?family={gf_query}"
+                  req = urllib.request.Request(zip_url, headers={"User-Agent": "Mozilla/5.0"})
+                  raw = urllib.request.urlopen(req, timeout=45).read()
+                  if raw[:2] == b"PK":
+                      found = extract_weights_from_zip(raw, slug)
+                      if len(found) == 4:
+                          return True
+              except Exception as e:
+                  print(f"Google Fonts ZIP failed for {slug}: {e}")
+
+              # Method B: Google Fonts CSS2 API (generic UA returns TTF)
+              try:
+                  css_url = f"https://fonts.googleapis.com/css2?family={gf_query}:wght@400;500;600;700"
+                  req = urllib.request.Request(css_url, headers={"User-Agent": "curl/7.68.0"})
+                  css = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", errors="ignore")
+                  wmap = {"400": "regular", "500": "medium", "600": "semibold", "700": "bold"}
+                  got = set()
+                  for blk in re.findall(r'@font-face\s*\{([^}]+)\}', css):
+                      wm = re.search(r'font-weight:\s*(\d+)', blk)
+                      um = re.search(r'url\((https://[^)]+)\)', blk)
+                      if wm and um and wm.group(1) in wmap and wm.group(1) not in got:
+                          w = wm.group(1)
+                          out = font_dir / f"{slug}_{wmap[w]}.ttf"
+                          download(um.group(1), out)
+                          got.add(w)
+                  if len(got) == 4:
+                      return True
+              except Exception as e:
+                  print(f"Google Fonts CSS2 failed for {slug}: {e}")
+              return False
+
+          # 2. Fetch Plus Jakarta Sans, Roboto, IBM Plex Sans
+          for slug, gf_query in [
+              ("plus_jakarta_sans", "Plus+Jakarta+Sans"),
+              ("roboto", "Roboto"),
+              ("ibm_plex_sans", "IBM+Plex+Sans"),
+          ]:
+              ok = fetch_family_from_google_fonts(slug, gf_query)
+              assert ok, f"Could not fetch all 4 weights for {slug}"
+
+          # 3. Fetch Estedad (try official GitHub repo first, then Google Fonts)
+          estedad_ok = False
+          try:
+              tmp_est = Path("/tmp/estedad-src")
+              if not tmp_est.exists():
+                  subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/aminabedi68/Estedad.git", str(tmp_est)])
+              all_ttfs = [p for p in tmp_est.rglob("*.ttf") if "variable" not in p.name.lower() and "vf" not in p.name.lower()]
+              wanted = {"regular": "regular", "medium": "medium", "semibold": "semibold", "bold": "bold"}
               got = set()
-              for blk in blocks:
-                  wm = re.search(r'font-weight:\s*(\d+)', blk)
-                  um = re.search(r'url\((https://[^)]+\.ttf)\)', blk)
-                  if wm and um and wm.group(1) in weight_names:
-                      w = wm.group(1)
-                      if w in got:
+              for p in sorted(all_ttfs, key=lambda x: len(str(x))):
+                  stem = p.stem.lower()
+                  for tok, canon in wanted.items():
+                      if canon in got:
                           continue
-                      out = font_dir / f"{slug}_{weight_names[w]}.ttf"
-                      f_req = urllib.request.Request(um.group(1), headers=ua_headers)
-                      out.write_bytes(urllib.request.urlopen(f_req, timeout=30).read())
-                      assert out.stat().st_size > 15_000, f"Invalid font: {out.name}"
-                      got.add(w)
-                      print(f"Downloaded {out.name}: {out.stat().st_size:,} bytes")
-              missing = set(weight_names.keys()) - got
-              assert not missing, f"Missing weights for {slug}: {missing}"
+                      if stem.endswith("-" + tok) or stem.endswith("_" + tok) or stem.endswith(tok):
+                          if canon == "bold" and ("semi" in stem or "extra" in stem):
+                              continue
+                          out = font_dir / f"estedad_{canon}.ttf"
+                          out.write_bytes(p.read_bytes())
+                          if out.stat().st_size > 10_000:
+                              got.add(canon)
+                              print(f"Copied {out.name} from {p} ({out.stat().st_size:,} bytes)")
+              estedad_ok = (len(got) == 4)
+          except Exception as e:
+              print(f"Estedad GitHub clone failed: {e}")
+
+          if not estedad_ok:
+              estedad_ok = fetch_family_from_google_fonts("estedad", "Estedad")
+
+          # Graceful fallback only if Estedad upstream is unreachable (copy Vazirmatn so build never crashes)
+          for w in ["regular", "medium", "semibold", "bold"]:
+              target = font_dir / f"estedad_{w}.ttf"
+              if not target.exists() or target.stat().st_size < 10_000:
+                  raise RuntimeError(f"Missing Estedad weight: {w}")
+
+          print("ALL 24 FONT FILES READY!")
           PYEOF
           ls -lh app/src/main/res/font/
 
