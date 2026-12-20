@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.rayclient.v2ray.MainActivity
@@ -277,7 +276,7 @@ object WireGuardManager {
                 lastRxBytes = rx
                 lastStatsTimeMs = nowMs
 
-                val uid = Process.myUid()
+                val uid = android.os.Process.myUid()
                 val uidTx = android.net.TrafficStats.getUidTxBytes(uid)
                 val uidRx = android.net.TrafficStats.getUidRxBytes(uid)
                 val uidTxSpd = if (uidTx >= 0L && lastUidTxBytes >= 0L && uidTx >= lastUidTxBytes) ((uidTx - lastUidTxBytes) / dtSec).toLong() else 0L
@@ -346,8 +345,8 @@ object WireGuardManager {
         statsTickJob = scope.launch {
             var tick = 0
             var prevTickMs = System.currentTimeMillis()
-            var prevUidTx = android.net.TrafficStats.getUidTxBytes(Process.myUid())
-            var prevUidRx = android.net.TrafficStats.getUidRxBytes(Process.myUid())
+            var prevUidTx = android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid())
+            var prevUidRx = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
             while (isActive && (_vpnState.value == VpnState.CONNECTED || _vpnState.value == VpnState.CONNECTING)) {
                 delay(1000)
                 val nowMs = System.currentTimeMillis()
@@ -359,7 +358,7 @@ object WireGuardManager {
                 val tx = peers.sumOf { it.txBytes ?: 0L }
                 val rx = peers.sumOf { it.rxBytes ?: 0L }
 
-                val uid = Process.myUid()
+                val uid = android.os.Process.myUid()
                 val curUidTx = android.net.TrafficStats.getUidTxBytes(uid)
                 val curUidRx = android.net.TrafficStats.getUidRxBytes(uid)
                 val uidTxSpd = if (curUidTx >= 0L && prevUidTx >= 0L && curUidTx >= prevUidTx) ((curUidTx - prevUidTx) / dtSec).toLong() else 0L
