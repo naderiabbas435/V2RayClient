@@ -246,7 +246,7 @@ jobs:
                           }
                       } catch (Throwable ignored) {}
                   }
-                  return;
+                  if (true) return;
               """
 
               patched_show = 0
