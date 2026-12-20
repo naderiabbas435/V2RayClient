@@ -14,60 +14,116 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.rayclient.v2ray.R
 
+enum class PersianFont(val label: String) {
+    VAZIRMATN("Vazirmatn"),
+    ESTEDAD("Estedad")
+}
+
+enum class EnglishFont(val label: String) {
+    MANROPE("Manrope"),
+    PLUS_JAKARTA_SANS("Plus Jakarta Sans"),
+    ROBOTO("Roboto"),
+    IBM_PLEX_SANS("IBM Plex Sans")
+}
+
+enum class DarkPalette(val label: String) {
+    NAVY("Midnight Navy"),
+    EMERALD("Emerald Slate")
+}
+
 /**
- * Dual-script typography for Nuvix VPN:
- * - English / Latin / Digits: Manrope
- * - Persian / Arabic: Vazirmatn
- *
- * On Android 10+ (API 29+), uses CustomFallbackBuilder so mixed Persian+English
- * strings render each glyph with its exact native typeface inside a single Text node.
+ * Unified Dual-Script Typography System for Nuvix VPN.
+ * Supports independent selection of English (Latin/Digits) and Persian (Arabic) fonts
+ * with weights 400, 500, 600, 700.
  */
 object NuvixTypography {
-    val ManropeFamily: FontFamily = FontFamily(
-        Font(R.font.manrope_regular, FontWeight.Normal),
-        Font(R.font.manrope_medium, FontWeight.Medium),
-        Font(R.font.manrope_semibold, FontWeight.SemiBold),
-        Font(R.font.manrope_bold, FontWeight.Bold)
+    val FONT_SCALE_OPTIONS: List<Int> = listOf(85, 90, 100, 110, 120, 130)
+
+    private fun englishRes(font: EnglishFont, weight: Int): Int = when (font) {
+        EnglishFont.MANROPE -> when (weight) {
+            FontStyle.FONT_WEIGHT_MEDIUM -> R.font.manrope_medium
+            FontStyle.FONT_WEIGHT_SEMI_BOLD -> R.font.manrope_semibold
+            FontStyle.FONT_WEIGHT_BOLD -> R.font.manrope_bold
+            else -> R.font.manrope_regular
+        }
+        EnglishFont.PLUS_JAKARTA_SANS -> when (weight) {
+            FontStyle.FONT_WEIGHT_MEDIUM -> R.font.plus_jakarta_sans_medium
+            FontStyle.FONT_WEIGHT_SEMI_BOLD -> R.font.plus_jakarta_sans_semibold
+            FontStyle.FONT_WEIGHT_BOLD -> R.font.plus_jakarta_sans_bold
+            else -> R.font.plus_jakarta_sans_regular
+        }
+        EnglishFont.ROBOTO -> when (weight) {
+            FontStyle.FONT_WEIGHT_MEDIUM -> R.font.roboto_medium
+            FontStyle.FONT_WEIGHT_SEMI_BOLD -> R.font.roboto_semibold
+            FontStyle.FONT_WEIGHT_BOLD -> R.font.roboto_bold
+            else -> R.font.roboto_regular
+        }
+        EnglishFont.IBM_PLEX_SANS -> when (weight) {
+            FontStyle.FONT_WEIGHT_MEDIUM -> R.font.ibm_plex_sans_medium
+            FontStyle.FONT_WEIGHT_SEMI_BOLD -> R.font.ibm_plex_sans_semibold
+            FontStyle.FONT_WEIGHT_BOLD -> R.font.ibm_plex_sans_bold
+            else -> R.font.ibm_plex_sans_regular
+        }
+    }
+
+    private fun persianRes(font: PersianFont, weight: Int): Int = when (font) {
+        PersianFont.VAZIRMATN -> when (weight) {
+            FontStyle.FONT_WEIGHT_MEDIUM -> R.font.vazirmatn_medium
+            FontStyle.FONT_WEIGHT_SEMI_BOLD -> R.font.vazirmatn_semibold
+            FontStyle.FONT_WEIGHT_BOLD -> R.font.vazirmatn_bold
+            else -> R.font.vazirmatn_regular
+        }
+        PersianFont.ESTEDAD -> when (weight) {
+            FontStyle.FONT_WEIGHT_MEDIUM -> R.font.estedad_medium
+            FontStyle.FONT_WEIGHT_SEMI_BOLD -> R.font.estedad_semibold
+            FontStyle.FONT_WEIGHT_BOLD -> R.font.estedad_bold
+            else -> R.font.estedad_regular
+        }
+    }
+
+    private fun composePersianFamily(font: PersianFont): FontFamily = FontFamily(
+        Font(persianRes(font, FontStyle.FONT_WEIGHT_NORMAL), FontWeight.Normal),
+        Font(persianRes(font, FontStyle.FONT_WEIGHT_MEDIUM), FontWeight.Medium),
+        Font(persianRes(font, FontStyle.FONT_WEIGHT_SEMI_BOLD), FontWeight.SemiBold),
+        Font(persianRes(font, FontStyle.FONT_WEIGHT_BOLD), FontWeight.Bold)
     )
 
-    val VazirmatnFamily: FontFamily = FontFamily(
-        Font(R.font.vazirmatn_regular, FontWeight.Normal),
-        Font(R.font.vazirmatn_medium, FontWeight.Medium),
-        Font(R.font.vazirmatn_semibold, FontWeight.SemiBold),
-        Font(R.font.vazirmatn_bold, FontWeight.Bold)
-    )
-
-    private fun buildMergedFamily(context: Context, weight: Int, resLatin: Int, resVazir: Int): Typeface? {
+    private fun buildMergedFamily(
+        context: Context,
+        weight: Int,
+        englishFont: EnglishFont,
+        persianFont: PersianFont
+    ): Typeface? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
             val style = FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT)
-            val latinFont = SysFont.Builder(context.resources, resLatin)
+            val latinFont = SysFont.Builder(context.resources, englishRes(englishFont, weight))
                 .setWeight(weight)
                 .setSlant(FontStyle.FONT_SLANT_UPRIGHT)
                 .build()
-            val vazirFont = SysFont.Builder(context.resources, resVazir)
+            val faFont = SysFont.Builder(context.resources, persianRes(persianFont, weight))
                 .setWeight(weight)
                 .setSlant(FontStyle.FONT_SLANT_UPRIGHT)
                 .build()
             val latinFamily = SysFontFamily.Builder(latinFont).build()
-            val vazirFamily = SysFontFamily.Builder(vazirFont).build()
+            val faFamily = SysFontFamily.Builder(faFont).build()
             Typeface.CustomFallbackBuilder(latinFamily)
-                .addCustomFallback(vazirFamily)
+                .addCustomFallback(faFamily)
                 .setStyle(style)
                 .build()
         }.getOrNull()
     }
 
-    fun buildTypography(context: Context): Typography {
-        val regular = buildMergedFamily(context, FontStyle.FONT_WEIGHT_NORMAL, R.font.manrope_regular, R.font.vazirmatn_regular)
-        val medium = buildMergedFamily(context, FontStyle.FONT_WEIGHT_MEDIUM, R.font.manrope_medium, R.font.vazirmatn_medium)
-        val semiBold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_SEMI_BOLD, R.font.manrope_semibold, R.font.vazirmatn_semibold)
-        val bold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_BOLD, R.font.manrope_bold, R.font.vazirmatn_bold)
-
-        val fRegular = regular?.let { FontFamily(it) } ?: VazirmatnFamily
-        val fMedium = medium?.let { FontFamily(it) } ?: VazirmatnFamily
-        val fSemiBold = semiBold?.let { FontFamily(it) } ?: VazirmatnFamily
-        val fBold = bold?.let { FontFamily(it) } ?: VazirmatnFamily
+    fun buildTypography(
+        context: Context,
+        englishFont: EnglishFont = EnglishFont.MANROPE,
+        persianFont: PersianFont = PersianFont.VAZIRMATN
+    ): Typography {
+        val fallbackFamily = composePersianFamily(persianFont)
+        val fRegular = buildMergedFamily(context, FontStyle.FONT_WEIGHT_NORMAL, englishFont, persianFont)?.let { FontFamily(it) } ?: fallbackFamily
+        val fMedium = buildMergedFamily(context, FontStyle.FONT_WEIGHT_MEDIUM, englishFont, persianFont)?.let { FontFamily(it) } ?: fallbackFamily
+        val fSemiBold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_SEMI_BOLD, englishFont, persianFont)?.let { FontFamily(it) } ?: fallbackFamily
+        val fBold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_BOLD, englishFont, persianFont)?.let { FontFamily(it) } ?: fallbackFamily
 
         return Typography(
             displayLarge = TextStyle(fontFamily = fBold, fontWeight = FontWeight.Bold, fontSize = 57.sp, lineHeight = 68.sp, letterSpacing = 0.sp),

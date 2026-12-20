@@ -37,59 +37,63 @@ jobs:
         with:
           go-version: '1.25.x'
 
-      - name: Fetch Manrope and Vazirmatn fonts
+      - name: Fetch all app fonts (Vazirmatn, Estedad, Manrope, Plus Jakarta Sans, Roboto, IBM Plex Sans)
         run: |
           python3 - << 'PYEOF'
-          import urllib.request
+          import re, urllib.request
           from pathlib import Path
 
           font_dir = Path("app/src/main/res/font")
           font_dir.mkdir(parents=True, exist_ok=True)
-          # Clean any old Inter font files
           for old in font_dir.glob("inter_*.ttf"):
               old.unlink()
 
-          fonts = {
+          direct_fonts = {
               "vazirmatn_regular.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Regular.ttf",
               "vazirmatn_medium.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Medium.ttf",
               "vazirmatn_semibold.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-SemiBold.ttf",
               "vazirmatn_bold.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Bold.ttf",
-              "manrope_regular.ttf": [
-                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-regular.ttf",
-                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-Regular.ttf",
-                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-Regular.ttf",
-              ],
-              "manrope_medium.ttf": [
-                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-medium.ttf",
-                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-Medium.ttf",
-                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-Medium.ttf",
-              ],
-              "manrope_semibold.ttf": [
-                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-semibold.ttf",
-                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-SemiBold.ttf",
-                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-SemiBold.ttf",
-              ],
-              "manrope_bold.ttf": [
-                  "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-bold.ttf",
-                  "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/static/Manrope-Bold.ttf",
-                  "https://raw.githubusercontent.com/sharanda/manrope/master/fonts/ttf/Manrope-Bold.ttf",
-              ],
+              "manrope_regular.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-regular.ttf",
+              "manrope_medium.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-medium.ttf",
+              "manrope_semibold.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-semibold.ttf",
+              "manrope_bold.ttf": "https://raw.githubusercontent.com/googlefonts/manrope/6f81ebecdf65e4463b798cc07b16a4f8d5216917/fonts/ttf/manrope-bold.ttf",
           }
-          for name, urls in fonts.items():
-              url_list = [urls] if isinstance(urls, str) else urls
+          for name, url in direct_fonts.items():
               out = font_dir / name
-              last_err = None
-              for url in url_list:
-                  try:
-                      urllib.request.urlretrieve(url, out)
-                      if out.stat().st_size > 20_000:
-                          print(f"Downloaded {name}: {out.stat().st_size:,} bytes ({url})")
-                          last_err = None
-                          break
-                  except Exception as e:
-                      last_err = e
-              if last_err is not None or not out.exists() or out.stat().st_size <= 20_000:
-                  raise RuntimeError(f"Failed to download {name}: {last_err}")
+              urllib.request.urlretrieve(url, out)
+              assert out.stat().st_size > 15_000, f"Invalid font: {name}"
+              print(f"Downloaded {name}: {out.stat().st_size:,} bytes")
+
+          # Fetch static TTFs from Google Fonts CSS2 API (legacy UA forces TTF URLs)
+          gf_families = {
+              "estedad": "Estedad",
+              "plus_jakarta_sans": "Plus+Jakarta+Sans",
+              "roboto": "Roboto",
+              "ibm_plex_sans": "IBM+Plex+Sans",
+          }
+          weight_names = {"400": "regular", "500": "medium", "600": "semibold", "700": "bold"}
+          ua_headers = {"User-Agent": "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)"}
+          for slug, query in gf_families.items():
+              css_url = f"https://fonts.googleapis.com/css2?family={query}:wght@400;500;600;700"
+              req = urllib.request.Request(css_url, headers=ua_headers)
+              css = urllib.request.urlopen(req, timeout=30).read().decode("utf-8")
+              blocks = re.findall(r'@font-face\s*\{([^}]+)\}', css)
+              got = set()
+              for blk in blocks:
+                  wm = re.search(r'font-weight:\s*(\d+)', blk)
+                  um = re.search(r'url\((https://[^)]+\.ttf)\)', blk)
+                  if wm and um and wm.group(1) in weight_names:
+                      w = wm.group(1)
+                      if w in got:
+                          continue
+                      out = font_dir / f"{slug}_{weight_names[w]}.ttf"
+                      f_req = urllib.request.Request(um.group(1), headers=ua_headers)
+                      out.write_bytes(urllib.request.urlopen(f_req, timeout=30).read())
+                      assert out.stat().st_size > 15_000, f"Invalid font: {out.name}"
+                      got.add(w)
+                      print(f"Downloaded {out.name}: {out.stat().st_size:,} bytes")
+              missing = set(weight_names.keys()) - got
+              assert not missing, f"Missing weights for {slug}: {missing}"
           PYEOF
           ls -lh app/src/main/res/font/
 

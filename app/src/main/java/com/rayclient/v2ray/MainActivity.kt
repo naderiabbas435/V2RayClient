@@ -38,6 +38,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -96,6 +99,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -110,11 +114,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.rayclient.v2ray.data.ConfigRepository
@@ -148,6 +154,9 @@ import com.rayclient.v2ray.vpn.NuvixTileService
 import com.rayclient.v2ray.vpn.OpenVpnManager
 import com.rayclient.v2ray.BuildConfig
 import com.rayclient.v2ray.ui.NuvixTypography
+import com.rayclient.v2ray.ui.PersianFont
+import com.rayclient.v2ray.ui.EnglishFont
+import com.rayclient.v2ray.ui.DarkPalette
 import com.rayclient.v2ray.vpn.WireGuardManager
 import com.rayclient.v2ray.vpn.SingBoxConfigBuilder
 import com.rayclient.v2ray.vpn.SingBoxManager
@@ -225,6 +234,12 @@ class MainActivity : ComponentActivity() {
             var themeMode by remember { mutableStateOf(repo.getThemeMode()) }
             var dynamicColor by remember { mutableStateOf(repo.getDynamicColor()) }
             var accentPreset by remember { mutableStateOf(repo.getAccentPreset()) }
+            var darkPalette by remember { mutableStateOf(repo.getDarkPalette()) }
+            var persianFont by remember { mutableStateOf(repo.getPersianFont()) }
+            var englishFont by remember { mutableStateOf(repo.getEnglishFont()) }
+            var fontScalePct by remember { mutableStateOf(repo.getFontScalePct()) }
+            var pingGoodMs by remember { mutableStateOf(repo.getPingGoodMs()) }
+            var pingWarnMs by remember { mutableStateOf(repo.getPingWarnMs()) }
 
             val isDark = when (themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -232,22 +247,35 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
             }
 
-            val colorScheme = remember(isDark, dynamicColor, accentPreset) {
+            val colorScheme = remember(isDark, dynamicColor, accentPreset, darkPalette) {
                 if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
                 } else {
                     val primary = Color(accentPreset.primaryHex)
                     val secondary = Color(accentPreset.secondaryHex)
                     if (isDark) {
-                        darkColorScheme(
-                            primary = primary,
-                            secondary = secondary,
-                            background = Color(0xFF090D16),
-                            surface = Color(0xFF131B2E),
-                            surfaceVariant = Color(0xFF1C2740),
-                            onBackground = Color(0xFFF8FAFC),
-                            onSurface = Color(0xFFF8FAFC)
-                        )
+                        when (darkPalette) {
+                            DarkPalette.EMERALD -> darkColorScheme(
+                                primary = Color(0xFF10B981),
+                                secondary = Color(0xFF38BDF8),
+                                background = Color(0xFF071311),
+                                surface = Color(0xFF0E211E),
+                                surfaceVariant = Color(0xFF16332E),
+                                onBackground = Color(0xFFECFDF5),
+                                onSurface = Color(0xFFECFDF5),
+                                onSurfaceVariant = Color(0xFF8FB3AA)
+                            )
+                            DarkPalette.NAVY -> darkColorScheme(
+                                primary = primary,
+                                secondary = secondary,
+                                background = Color(0xFF090E1A),
+                                surface = Color(0xFF111A2E),
+                                surfaceVariant = Color(0xFF1B2742),
+                                onBackground = Color(0xFFF8FAFC),
+                                onSurface = Color(0xFFF8FAFC),
+                                onSurfaceVariant = Color(0xFF94A3B8)
+                            )
+                        }
                     } else {
                         lightColorScheme(
                             primary = primary,
@@ -256,13 +284,24 @@ class MainActivity : ComponentActivity() {
                             surface = Color(0xFFFFFFFF),
                             surfaceVariant = Color(0xFFE6EDF8),
                             onBackground = Color(0xFF0F172A),
-                            onSurface = Color(0xFF0F172A)
+                            onSurface = Color(0xFF0F172A),
+                            onSurfaceVariant = Color(0xFF475569)
                         )
                     }
                 }
             }
 
-            val nuvixTypography = remember(this@MainActivity) { NuvixTypography.buildTypography(this@MainActivity) }
+            val nuvixTypography = remember(this@MainActivity, englishFont, persianFont) {
+                NuvixTypography.buildTypography(this@MainActivity, englishFont, persianFont)
+            }
+            val currentDensity = LocalDensity.current
+            val scaledDensity = remember(currentDensity, fontScalePct) {
+                Density(
+                    density = currentDensity.density,
+                    fontScale = (fontScalePct / 100f).coerceIn(0.85f, 1.30f)
+                )
+            }
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
             MaterialTheme(colorScheme = colorScheme, typography = nuvixTypography) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -286,9 +325,37 @@ class MainActivity : ComponentActivity() {
                         onAccentChange = {
                             accentPreset = it
                             repo.setAccentPreset(it)
+                        },
+                        darkPalette = darkPalette,
+                        onDarkPaletteChange = {
+                            darkPalette = it
+                            repo.setDarkPalette(it)
+                        },
+                        persianFont = persianFont,
+                        onPersianFontChange = {
+                            persianFont = it
+                            repo.setPersianFont(it)
+                        },
+                        englishFont = englishFont,
+                        onEnglishFontChange = {
+                            englishFont = it
+                            repo.setEnglishFont(it)
+                        },
+                        fontScalePct = fontScalePct,
+                        onFontScalePctChange = {
+                            fontScalePct = it
+                            repo.setFontScalePct(it)
+                        },
+                        pingGoodMs = pingGoodMs,
+                        pingWarnMs = pingWarnMs,
+                        onPingThresholdsChange = { good, warn ->
+                            pingGoodMs = good
+                            pingWarnMs = warn
+                            repo.setPingThresholds(good, warn)
                         }
                     )
                 }
+            }
             }
         }
     }
@@ -305,7 +372,18 @@ fun NuvixApp(
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     accentPreset: AccentPreset,
-    onAccentChange: (AccentPreset) -> Unit
+    onAccentChange: (AccentPreset) -> Unit,
+    darkPalette: DarkPalette,
+    onDarkPaletteChange: (DarkPalette) -> Unit,
+    persianFont: PersianFont,
+    onPersianFontChange: (PersianFont) -> Unit,
+    englishFont: EnglishFont,
+    onEnglishFontChange: (EnglishFont) -> Unit,
+    fontScalePct: Int,
+    onFontScalePctChange: (Int) -> Unit,
+    pingGoodMs: Int,
+    pingWarnMs: Int,
+    onPingThresholdsChange: (Int, Int) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1826,6 +1904,17 @@ fun NuvixApp(
                     onDynamicColorChange = onDynamicColorChange,
                     accentPreset = accentPreset,
                     onAccentChange = onAccentChange,
+                    darkPalette = darkPalette,
+                    onDarkPaletteChange = onDarkPaletteChange,
+                    persianFont = persianFont,
+                    onPersianFontChange = onPersianFontChange,
+                    englishFont = englishFont,
+                    onEnglishFontChange = onEnglishFontChange,
+                    fontScalePct = fontScalePct,
+                    onFontScalePctChange = onFontScalePctChange,
+                    pingGoodMs = pingGoodMs,
+                    pingWarnMs = pingWarnMs,
+                    onPingThresholdsChange = onPingThresholdsChange,
                     onOpenSubs = { showSubDialog = true }
                 )
             }
@@ -2940,26 +3029,26 @@ fun DashboardScreen(
 
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
 
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(172.dp)
+                    modifier = Modifier.size(146.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(160.dp)
+                            .size(140.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
-                            .background(stateColor.copy(alpha = if (isConnected || isConnecting) 0.18f else 0.08f))
+                            .background(stateColor.copy(alpha = if (isConnected) 0.22f else if (isConnecting) 0.18f else 0.09f))
                     )
                     Surface(
                         onClick = onToggleConnect,
                         shape = CircleShape,
-                        shadowElevation = 10.dp,
+                        shadowElevation = if (isConnected) 14.dp else 8.dp,
                         color = Color.Transparent,
                         modifier = Modifier
-                            .size(132.dp)
+                            .size(116.dp)
                             .scale(buttonScale)
                     ) {
                         Box(
@@ -3003,11 +3092,11 @@ fun DashboardScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(8.dp))
 
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.heightIn(min = 32.dp)
+                    modifier = Modifier.heightIn(min = 28.dp)
                 ) {
                     Text(
                         text = if (vpnState == VpnState.ERROR) statusMsg else formatDuration(elapsedSeconds),
@@ -3466,26 +3555,39 @@ fun MetricCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.16f)),
+        tonalElevation = 1.dp,
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.14f),
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = title,
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.height(8.dp))
             Text(
                 text = value,
                 fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
+                fontSize = 19.sp,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -3950,7 +4052,7 @@ fun ServersScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = if (isMultiSelectMode) 6.dp else 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                                .padding(start = if (isMultiSelectMode) 6.dp else 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isMultiSelectMode) {
@@ -3968,7 +4070,7 @@ fun ServersScreen(
                                     color = protoColor,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
                             Spacer(Modifier.width(12.dp))
@@ -4046,7 +4148,7 @@ fun ServersScreen(
                             }
 
                             // Favorite Star Toggle
-                            IconButton(onClick = { onToggleFavorite(config) }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { onToggleFavorite(config) }, modifier = Modifier.size(34.dp)) {
                                 Icon(
                                     imageVector = if (config.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                     contentDescription = "Favorite",
@@ -4083,12 +4185,15 @@ fun ServersScreen(
                                             config.latencyMs < 0 -> "Timeout"
                                             else -> "${config.latencyMs} ms"
                                         }
+                                        val pingCtx = LocalContext.current
+                                        val pGood = remember(pingCtx) { ConfigRepository(pingCtx).getPingGoodMs() }
+                                        val pWarn = remember(pingCtx) { ConfigRepository(pingCtx).getPingWarnMs() }
                                         val pingColor = when {
                                             config.latencyMs == null -> MaterialTheme.colorScheme.primary
                                             config.latencyMs < 0 -> Color(0xFFEF4444)
-                                            config.latencyMs < 150 -> Color(0xFF10B981)
-                                            config.latencyMs < 400 -> Color(0xFFF59E0B)
-                                            else -> Color(0xFFF97316)
+                                            config.latencyMs < pGood -> Color(0xFF10B981)
+                                            config.latencyMs < pWarn -> Color(0xFFF59E0B)
+                                            else -> Color(0xFFEF4444)
                                         }
                                         Text(
                                             text = pingText,
@@ -4102,7 +4207,7 @@ fun ServersScreen(
 
                             // 3-Dot Menu (Test Ping removed)
                             Box {
-                                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "More", modifier = Modifier.size(19.dp))
                                 }
                                 DropdownMenu(
@@ -4329,6 +4434,7 @@ fun StatRow(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     engineMode: EngineMode,
@@ -4339,6 +4445,17 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     accentPreset: AccentPreset,
     onAccentChange: (AccentPreset) -> Unit,
+    darkPalette: DarkPalette,
+    onDarkPaletteChange: (DarkPalette) -> Unit,
+    persianFont: PersianFont,
+    onPersianFontChange: (PersianFont) -> Unit,
+    englishFont: EnglishFont,
+    onEnglishFontChange: (EnglishFont) -> Unit,
+    fontScalePct: Int,
+    onFontScalePctChange: (Int) -> Unit,
+    pingGoodMs: Int,
+    pingWarnMs: Int,
+    onPingThresholdsChange: (Int, Int) -> Unit,
     onOpenSubs: () -> Unit
 ) {
     Column(
@@ -4409,6 +4526,105 @@ fun SettingsScreen(
                             selected = themeMode == mode,
                             onClick = { onThemeModeChange(mode) },
                             label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Dark Theme Palette", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DarkPalette.entries.forEach { pal ->
+                        FilterChip(
+                            selected = darkPalette == pal,
+                            onClick = { onDarkPaletteChange(pal) },
+                            label = { Text(pal.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.TextFields, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Appearance & Typography", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+
+                Text("Persian Font", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    PersianFont.entries.forEach { pf ->
+                        FilterChip(
+                            selected = persianFont == pf,
+                            onClick = { onPersianFontChange(pf) },
+                            label = { Text(pf.label, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("English Font", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    EnglishFont.entries.forEach { ef ->
+                        FilterChip(
+                            selected = englishFont == ef,
+                            onClick = { onEnglishFontChange(ef) },
+                            label = { Text(ef.label, maxLines = 1) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Font Size ($fontScalePct%)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NuvixTypography.FONT_SCALE_OPTIONS.forEach { pct ->
+                        FilterChip(
+                            selected = fontScalePct == pct,
+                            onClick = { onFontScalePctChange(pct) },
+                            label = { Text("$pct%") }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("Live Preview • پیش‌نمایش زنده", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(4.dp))
+                        Text("Nuvix VPN • Connected — 142.8 KB/s", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("اتصال پایدار و سریع • پینگ ۴۲ میلی‌ثانیه", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Ping Color Thresholds (Good / Warn)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(Triple(100, 250, "Strict"), Triple(150, 350, "Balanced"), Triple(200, 500, "Relaxed")).forEach { (g, w, label) ->
+                        FilterChip(
+                            selected = pingGoodMs == g && pingWarnMs == w,
+                            onClick = { onPingThresholdsChange(g, w) },
+                            label = { Text("$label", maxLines = 1) },
                             modifier = Modifier.weight(1f)
                         )
                     }

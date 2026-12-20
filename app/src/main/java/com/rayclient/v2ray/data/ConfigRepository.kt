@@ -5,6 +5,9 @@ import com.rayclient.v2ray.model.AccentPreset
 import com.rayclient.v2ray.model.EngineMode
 import com.rayclient.v2ray.model.SubscriptionItem
 import com.rayclient.v2ray.model.ThemeMode
+import com.rayclient.v2ray.ui.DarkPalette
+import com.rayclient.v2ray.ui.EnglishFont
+import com.rayclient.v2ray.ui.PersianFont
 import com.rayclient.v2ray.model.V2RayConfig
 import com.rayclient.v2ray.parser.V2RayConfigParser
 
@@ -142,6 +145,45 @@ class ConfigRepository(context: Context) {
         prefs.edit().putLong(KEY_LAST_CONNECTED_AT_MS, ts).apply()
     }
 
+
+    fun getPersianFont(): PersianFont {
+        val name = prefs.getString(KEY_PERSIAN_FONT, PersianFont.VAZIRMATN.name)
+        return try { PersianFont.valueOf(name ?: PersianFont.VAZIRMATN.name) } catch (_: Exception) { PersianFont.VAZIRMATN }
+    }
+    fun setPersianFont(font: PersianFont) {
+        prefs.edit().putString(KEY_PERSIAN_FONT, font.name).apply()
+    }
+
+    fun getEnglishFont(): EnglishFont {
+        val name = prefs.getString(KEY_ENGLISH_FONT, EnglishFont.MANROPE.name)
+        return try { EnglishFont.valueOf(name ?: EnglishFont.MANROPE.name) } catch (_: Exception) { EnglishFont.MANROPE }
+    }
+    fun setEnglishFont(font: EnglishFont) {
+        prefs.edit().putString(KEY_ENGLISH_FONT, font.name).apply()
+    }
+
+    fun getFontScalePct(): Int = prefs.getInt(KEY_FONT_SCALE_PCT, 100).coerceIn(85, 130)
+    fun setFontScalePct(pct: Int) {
+        prefs.edit().putInt(KEY_FONT_SCALE_PCT, pct.coerceIn(85, 130)).apply()
+    }
+
+    fun getDarkPalette(): DarkPalette {
+        val name = prefs.getString(KEY_DARK_PALETTE, DarkPalette.NAVY.name)
+        return try { DarkPalette.valueOf(name ?: DarkPalette.NAVY.name) } catch (_: Exception) { DarkPalette.NAVY }
+    }
+    fun setDarkPalette(palette: DarkPalette) {
+        prefs.edit().putString(KEY_DARK_PALETTE, palette.name).apply()
+    }
+
+    fun getPingGoodMs(): Int = prefs.getInt(KEY_PING_GOOD_MS, 150).coerceIn(50, 1000)
+    fun getPingWarnMs(): Int = prefs.getInt(KEY_PING_WARN_MS, 350).coerceIn(100, 2000)
+    fun setPingThresholds(goodMs: Int, warnMs: Int) {
+        prefs.edit()
+            .putInt(KEY_PING_GOOD_MS, goodMs.coerceIn(50, 1000))
+            .putInt(KEY_PING_WARN_MS, warnMs.coerceAtLeast(goodMs + 50).coerceIn(100, 2000))
+            .apply()
+    }
+
     companion object {
         private const val KEY_LAST_CONNECTED_AT_MS = "last_connected_at_ms"
         private const val KEY_CUSTOM_CATEGORIES = "custom_categories_json"
@@ -152,5 +194,11 @@ class ConfigRepository(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_ACCENT = "accent_preset"
+        private const val KEY_PERSIAN_FONT = "persian_font"
+        private const val KEY_ENGLISH_FONT = "english_font"
+        private const val KEY_FONT_SCALE_PCT = "font_scale_pct"
+        private const val KEY_DARK_PALETTE = "dark_palette"
+        private const val KEY_PING_GOOD_MS = "ping_good_ms"
+        private const val KEY_PING_WARN_MS = "ping_warn_ms"
     }
 }
