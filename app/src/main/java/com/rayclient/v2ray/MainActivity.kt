@@ -4566,6 +4566,10 @@ fun openPhoneInfoSettings(context: Context) {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         },
         Intent().apply {
+            component = ComponentName("com.android.phone", "com.android.phone.RadioInfo")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        },
+        Intent().apply {
             component = ComponentName("com.android.settings", "com.android.settings.RadioInfo")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         },

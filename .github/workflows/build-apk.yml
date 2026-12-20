@@ -195,20 +195,67 @@ jobs:
               s = svc.read_text(encoding="utf-8")
               orig = s
 
-              # Ensure notification uses Nuvix unified channel & ID 1001 for foreground,
-              # and skip redundant mNotificationManager.notify calls that create a second notification.
-              s = re.sub(
-                  r'mNotificationManager\.notify\([^;]+;',
-                  '/* Nuvix: unified notification owned by VpnNotificationManager */',
-                  s
-              )
+              def replace_call(src, prefix, replacement):
+                  out = []
+                  i = 0
+                  n = len(src)
+                  while i < n:
+                      idx = src.find(prefix, i)
+                      if idx < 0:
+                          out.append(src[i:])
+                          break
+                      # Ensure not part of a method declaration or longer identifier
+                      before = src[max(0, idx - 25):idx]
+                      if prefix.startswith("startForeground(") and re.search(r'\b(void|public|private|protected)\s+$', before):
+                          out.append(src[i:idx + len(prefix)])
+                          i = idx + len(prefix)
+                          continue
+                      if idx > 0 and (src[idx - 1].isalnum() or src[idx - 1] == '_'):
+                          out.append(src[i:idx + len(prefix)])
+                          i = idx + len(prefix)
+                          continue
+                      # Walk balanced parentheses from '('
+                      open_p = idx + len(prefix) - 1
+                      depth = 1
+                      j = open_p + 1
+                      while j < n and depth > 0:
+                          ch = src[j]
+                          if ch == '(':
+                              depth += 1
+                          elif ch == ')':
+                              depth -= 1
+                          j += 1
+                      if depth != 0:
+                          out.append(src[i:idx + len(prefix)])
+                          i = idx + len(prefix)
+                          continue
+                      if replacement == "SKIP_NOTIFY":
+                          # Consume trailing semicolon if present
+                          k = j
+                          while k < n and src[k] in ' \t':
+                              k += 1
+                          if k < n and src[k] == ';':
+                              j = k + 1
+                          out.append(src[i:idx] + "/* Nuvix: duplicate notify suppressed */")
+                          i = j
+                      else:
+                          # Replace only first argument inside startForeground(arg1, ...)
+                          args = src[open_p + 1:j - 1]
+                          comma = args.find(',')
+                          if comma >= 0:
+                              new_call = "startForeground(1001," + args[comma + 1:] + ")"
+                              out.append(src[i:idx] + new_call)
+                              i = j
+                          else:
+                              out.append(src[i:j])
+                              i = j
+                  return "".join(out)
 
-              # Replace startForeground(msgId, ...) / startForeground(id, ...) with startForeground(1001, ...)
-              s = re.sub(
-                  r'startForeground\(\s*[^,]+,',
-                  'startForeground(1001,',
-                  s
-              )
+              orig_brace = s.count("{") - s.count("}")
+              s = replace_call(s, "mNotificationManager.notify(", "SKIP_NOTIFY")
+              s = replace_call(s, "startForeground(", "UNIFY_ID")
+              new_brace = s.count("{") - s.count("}")
+              assert orig_brace == new_brace, f"Brace mismatch after patch: {orig_brace} vs {new_brace}" 
 
               # Also guard channelId parameter inside showNotification to avoid creating noisy secondary icons
               if s != orig:
