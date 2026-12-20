@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.provider.OpenableColumns
@@ -54,6 +56,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -143,6 +147,7 @@ import com.rayclient.v2ray.vpn.NetworkQualityMonitor
 import com.rayclient.v2ray.vpn.NuvixTileService
 import com.rayclient.v2ray.vpn.OpenVpnManager
 import com.rayclient.v2ray.BuildConfig
+import com.rayclient.v2ray.ui.NuvixTypography
 import com.rayclient.v2ray.vpn.WireGuardManager
 import com.rayclient.v2ray.vpn.SingBoxConfigBuilder
 import com.rayclient.v2ray.vpn.SingBoxManager
@@ -257,7 +262,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme(colorScheme = colorScheme) {
+            val nuvixTypography = remember(this@MainActivity) { NuvixTypography.buildTypography(this@MainActivity) }
+            MaterialTheme(colorScheme = colorScheme, typography = nuvixTypography) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -3191,13 +3197,7 @@ fun DashboardScreen(
             )
         }
 
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "Quality path: $qualityPath",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
+
     }
 }
 
@@ -4475,14 +4475,50 @@ fun SettingsScreen(
             }
         }
 
+        val settingsContext = LocalContext.current
         Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { openPhoneInfoSettings(settingsContext) }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.CellTower,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Radio Network", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Open system Phone Info & radio settings",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                )
+            }
+        }
+
+                Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Text("Nuvix VPN v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Nuvix VPN v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
                     "Material You • One UI Inspired • Weighted Privacy Diagnostics",
                     fontSize = 12.sp,
@@ -4521,4 +4557,36 @@ fun formatBytes(bytes: Long): String {
     if (mb < 1024) return String.format("%.1f MB", mb)
     val gb = mb / 1024.0
     return String.format("%.2f GB", gb)
+}
+
+fun openPhoneInfoSettings(context: Context) {
+    val candidates = listOf(
+        Intent().apply {
+            component = ComponentName("com.android.phone", "com.android.phone.settings.RadioInfo")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        },
+        Intent().apply {
+            component = ComponentName("com.android.settings", "com.android.settings.RadioInfo")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        },
+        Intent(Intent.ACTION_MAIN).apply {
+            component = ComponentName("com.android.settings", "com.android.settings.TestingSettings")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        },
+        Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        },
+        Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+    )
+    for (intent in candidates) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: Throwable) {
+            // Try next fallback intent
+        }
+    }
+    Toast.makeText(context, "Phone Info is not available on this device", Toast.LENGTH_SHORT).show()
 }

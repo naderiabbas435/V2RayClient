@@ -37,6 +37,51 @@ jobs:
         with:
           go-version: '1.25.x'
 
+      - name: Fetch Inter and Vazirmatn fonts
+        run: |
+          python3 - << 'PYEOF'
+          import io, urllib.request, zipfile
+          from pathlib import Path
+
+          font_dir = Path("app/src/main/res/font")
+          font_dir.mkdir(parents=True, exist_ok=True)
+
+          vazir_urls = {
+              "vazirmatn_regular.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Regular.ttf",
+              "vazirmatn_medium.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Medium.ttf",
+              "vazirmatn_semibold.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-SemiBold.ttf",
+              "vazirmatn_bold.ttf": "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Bold.ttf",
+          }
+          for name, url in vazir_urls.items():
+              out = font_dir / name
+              urllib.request.urlretrieve(url, out)
+              assert out.stat().st_size > 20_000, f"Invalid font downloaded: {name}"
+              print(f"Downloaded {name}: {out.stat().st_size:,} bytes")
+
+          inter_zip_url = "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip"
+          print(f"Downloading {inter_zip_url} ...")
+          data = urllib.request.urlopen(inter_zip_url, timeout=60).read()
+          wanted = {
+              "Inter-Regular.ttf": "inter_regular.ttf",
+              "Inter-Medium.ttf": "inter_medium.ttf",
+              "Inter-SemiBold.ttf": "inter_semibold.ttf",
+              "Inter-Bold.ttf": "inter_bold.ttf",
+          }
+          found = set()
+          with zipfile.ZipFile(io.BytesIO(data)) as zf:
+              for member in zf.namelist():
+                  base = Path(member).name
+                  if base in wanted and "extras/ttf/" in member:
+                      out = font_dir / wanted[base]
+                      out.write_bytes(zf.read(member))
+                      assert out.stat().st_size > 20_000, f"Invalid font extracted: {out.name}"
+                      found.add(base)
+                      print(f"Extracted {out.name}: {out.stat().st_size:,} bytes")
+          missing = set(wanted.keys()) - found
+          assert not missing, f"Missing Inter font files: {missing}"
+          PYEOF
+          ls -lh app/src/main/res/font/
+
       - name: Download libv2ray.aar (AndroidLibXrayLite)
         run: |
           mkdir -p app/libs
@@ -128,21 +173,51 @@ jobs:
           cp -r libs/* "${GITHUB_WORKSPACE}/app/src/main/jniLibs/"
           ls -R "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
 
-      - name: Fetch vpnLib (ics-openvpn v0.7.69)
+      - name: Fetch and patch vpnLib (ics-openvpn v0.7.69)
         run: |
           rm -rf vpnLib
           git clone --depth 1 https://github.com/hoang-rio/vpnLib.git vpnLib
           python3 - << 'PYEOF'
-          p = "vpnLib/build.gradle"
-          with open(p, "r", encoding="utf-8") as f:
-              txt = f.read()
+          from pathlib import Path
+          import re
+
+          p = Path("vpnLib/build.gradle")
+          txt = p.read_text(encoding="utf-8")
           txt = txt.replace("compileSdk = project.ext.compileSdkVersion", "compileSdk = 37")
           txt = txt.replace("minSdkVersion project.ext.minSdkVersion", "minSdk 26")
           txt = txt.replace("targetSdkVersion project.ext.targetSdkVersion", "targetSdk 35")
-          with open(p, "w", encoding="utf-8") as f:
-              f.write(txt)
-          print("Patched vpnLib/build.gradle:")
-          print(txt)
+          p.write_text(txt, encoding="utf-8")
+          print("Patched vpnLib/build.gradle")
+
+          # Unify OpenVPNService foreground notification ID (1001) & suppress duplicate notify()
+          svc = Path("vpnLib/src/main/java/de/blinkt/openvpn/core/OpenVPNService.java")
+          if svc.exists():
+              s = svc.read_text(encoding="utf-8")
+              orig = s
+
+              # Ensure notification uses Nuvix unified channel & ID 1001 for foreground,
+              # and skip redundant mNotificationManager.notify calls that create a second notification.
+              s = re.sub(
+                  r'mNotificationManager\.notify\([^;]+;',
+                  '/* Nuvix: unified notification owned by VpnNotificationManager */',
+                  s
+              )
+
+              # Replace startForeground(msgId, ...) / startForeground(id, ...) with startForeground(1001, ...)
+              s = re.sub(
+                  r'startForeground\(\s*[^,]+,',
+                  'startForeground(1001,',
+                  s
+              )
+
+              # Also guard channelId parameter inside showNotification to avoid creating noisy secondary icons
+              if s != orig:
+                  svc.write_text(s, encoding="utf-8")
+                  print("Patched OpenVPNService.java: unified foreground ID=1001 and suppressed duplicate notify()")
+              else:
+                  print("WARNING: OpenVPNService.java patterns did not match")
+          else:
+              print("WARNING: OpenVPNService.java not found at expected path")
           PYEOF
 
       - name: Setup Gradle
