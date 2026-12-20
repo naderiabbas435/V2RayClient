@@ -16,18 +16,18 @@ import com.rayclient.v2ray.R
 
 /**
  * Dual-script typography for Nuvix VPN:
- * - English / Latin / Digits: Inter
+ * - English / Latin / Digits: Manrope
  * - Persian / Arabic: Vazirmatn
  *
  * On Android 10+ (API 29+), uses CustomFallbackBuilder so mixed Persian+English
  * strings render each glyph with its exact native typeface inside a single Text node.
  */
 object NuvixTypography {
-    val InterFamily: FontFamily = FontFamily(
-        Font(R.font.inter_regular, FontWeight.Normal),
-        Font(R.font.inter_medium, FontWeight.Medium),
-        Font(R.font.inter_semibold, FontWeight.SemiBold),
-        Font(R.font.inter_bold, FontWeight.Bold)
+    val ManropeFamily: FontFamily = FontFamily(
+        Font(R.font.manrope_regular, FontWeight.Normal),
+        Font(R.font.manrope_medium, FontWeight.Medium),
+        Font(R.font.manrope_semibold, FontWeight.SemiBold),
+        Font(R.font.manrope_bold, FontWeight.Bold)
     )
 
     val VazirmatnFamily: FontFamily = FontFamily(
@@ -37,11 +37,11 @@ object NuvixTypography {
         Font(R.font.vazirmatn_bold, FontWeight.Bold)
     )
 
-    private fun buildMergedFamily(context: Context, weight: Int, resInter: Int, resVazir: Int): Typeface? {
+    private fun buildMergedFamily(context: Context, weight: Int, resLatin: Int, resVazir: Int): Typeface? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
             val style = FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT)
-            val interFont = SysFont.Builder(context.resources, resInter)
+            val latinFont = SysFont.Builder(context.resources, resLatin)
                 .setWeight(weight)
                 .setSlant(FontStyle.FONT_SLANT_UPRIGHT)
                 .build()
@@ -49,9 +49,9 @@ object NuvixTypography {
                 .setWeight(weight)
                 .setSlant(FontStyle.FONT_SLANT_UPRIGHT)
                 .build()
-            val interFamily = SysFontFamily.Builder(interFont).build()
+            val latinFamily = SysFontFamily.Builder(latinFont).build()
             val vazirFamily = SysFontFamily.Builder(vazirFont).build()
-            Typeface.CustomFallbackBuilder(interFamily)
+            Typeface.CustomFallbackBuilder(latinFamily)
                 .addCustomFallback(vazirFamily)
                 .setStyle(style)
                 .build()
@@ -59,10 +59,10 @@ object NuvixTypography {
     }
 
     fun buildTypography(context: Context): Typography {
-        val regular = buildMergedFamily(context, FontStyle.FONT_WEIGHT_NORMAL, R.font.inter_regular, R.font.vazirmatn_regular)
-        val medium = buildMergedFamily(context, FontStyle.FONT_WEIGHT_MEDIUM, R.font.inter_medium, R.font.vazirmatn_medium)
-        val semiBold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_SEMI_BOLD, R.font.inter_semibold, R.font.vazirmatn_semibold)
-        val bold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_BOLD, R.font.inter_bold, R.font.vazirmatn_bold)
+        val regular = buildMergedFamily(context, FontStyle.FONT_WEIGHT_NORMAL, R.font.manrope_regular, R.font.vazirmatn_regular)
+        val medium = buildMergedFamily(context, FontStyle.FONT_WEIGHT_MEDIUM, R.font.manrope_medium, R.font.vazirmatn_medium)
+        val semiBold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_SEMI_BOLD, R.font.manrope_semibold, R.font.vazirmatn_semibold)
+        val bold = buildMergedFamily(context, FontStyle.FONT_WEIGHT_BOLD, R.font.manrope_bold, R.font.vazirmatn_bold)
 
         val fRegular = regular?.let { FontFamily(it) } ?: VazirmatnFamily
         val fMedium = medium?.let { FontFamily(it) } ?: VazirmatnFamily
