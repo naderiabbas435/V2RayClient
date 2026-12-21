@@ -53,6 +53,7 @@ object NuvixColors {
     val LightBgMid = Color(0xFF7FDCC9)
     val LightBgLowerMid = Color(0xFFC5F3EA)
     val LightBgBottom = Color(0xFFDFF7F3)
+    val LightGlassStrong = Color(0xCCFFFFFF)
     val LightGlassBorder = Color(0xCCFFFFFF)
     val LightTextPrimary = Color(0xFF072320)
     val LightTextSecondary = Color(0xFF325954)
