@@ -2959,7 +2959,7 @@ fun DashboardScreen(
             .padding(horizontal = 14.dp)
             .padding(bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 1. Engine & Active Protocol glassmorphic pill bar
         Row(
@@ -3041,11 +3041,10 @@ fun DashboardScreen(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(262.dp)
+                .height(240.dp)
         ) {
             NuvixHeroBackdrop(
                 glowColor = stateRingColor,
-                isConnected = isConnected,
                 modifier = Modifier.fillMaxSize()
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -3135,31 +3134,22 @@ fun DashboardScreen(
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
-                // Pure dark-emerald frosted glass Timer Pill with soft outer glow (wider & balanced)
+                // Pure dark-emerald frosted glass Timer Pill (zero nested Surface white box)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .widthIn(min = 216.dp)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(stateRingColor.copy(alpha = if (isConnected) 0.24f else 0.10f), Color.Transparent)
-                            ),
-                            RoundedCornerShape(999.dp)
-                        )
-                        .padding(3.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(
                             Brush.horizontalGradient(
-                                listOf(Color(0xE0072E29), Color(0xEE13544B), Color(0xE0072E29))
+                                listOf(Color(0xDB08312C), Color(0xEB13544B), Color(0xDB08312C))
                             ),
                             RoundedCornerShape(999.dp)
                         )
-                        .border(1.dp, stateRingColor.copy(alpha = if (isConnected) 0.55f else 0.30f), RoundedCornerShape(999.dp))
+                        .border(1.dp, Color(0x556EE7B7), RoundedCornerShape(999.dp))
                         .clickable(enabled = isError && activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
                             onOpenWgLog()
                         }
-                        .padding(horizontal = 32.dp, vertical = 8.dp)
+                        .padding(horizontal = 24.dp, vertical = 6.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3392,7 +3382,7 @@ fun DashboardScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 16.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -3443,7 +3433,7 @@ private fun NuvixSparkMetricCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, top = 14.dp),
+                    .padding(start = 10.dp, end = 10.dp, top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 NuvixGlowBadge(icon = icon, color = accent, size = 32.dp, iconSize = 16.dp)
@@ -3461,7 +3451,7 @@ private fun NuvixSparkMetricCard(
                         text = value,
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
+                        fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -3473,8 +3463,8 @@ private fun NuvixSparkMetricCard(
                 color = accent,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp)
-                    .padding(top = 8.dp)
+                    .height(26.dp)
+                    .padding(top = 4.dp)
             )
         }
     }
