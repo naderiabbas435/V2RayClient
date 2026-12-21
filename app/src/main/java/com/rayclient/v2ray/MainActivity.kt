@@ -112,6 +112,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -154,6 +155,21 @@ import com.rayclient.v2ray.vpn.NuvixTileService
 import com.rayclient.v2ray.vpn.OpenVpnManager
 import com.rayclient.v2ray.BuildConfig
 import com.rayclient.v2ray.ui.NuvixTypography
+import com.rayclient.v2ray.ui.NuvixColors
+import com.rayclient.v2ray.ui.NuvixMeshBackground
+import com.rayclient.v2ray.ui.NuvixGlassCard
+import com.rayclient.v2ray.ui.NuvixGlowBadge
+import com.rayclient.v2ray.ui.NuvixSparkline
+import com.rayclient.v2ray.ui.NuvixHeroBackdrop
+import com.rayclient.v2ray.ui.NuvixFloatingBottomNav
+import com.rayclient.v2ray.ui.NuvixNavItem
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.text.TextStyle
 import com.rayclient.v2ray.ui.PersianFont
 import com.rayclient.v2ray.ui.EnglishFont
 import com.rayclient.v2ray.ui.DarkPalette
@@ -278,14 +294,14 @@ class MainActivity : ComponentActivity() {
                         }
                     } else {
                         lightColorScheme(
-                            primary = primary,
-                            secondary = secondary,
-                            background = Color(0xFFF3F6FC),
-                            surface = Color(0xFFFFFFFF),
-                            surfaceVariant = Color(0xFFE6EDF8),
-                            onBackground = Color(0xFF0F172A),
-                            onSurface = Color(0xFF0F172A),
-                            onSurfaceVariant = Color(0xFF475569)
+                            primary = NuvixColors.Emerald,
+                            secondary = NuvixColors.Upload,
+                            background = NuvixColors.LightBgMid,
+                            surface = NuvixColors.LightGlassStrong,
+                            surfaceVariant = Color(0x99D4F5EE),
+                            onBackground = NuvixColors.LightTextPrimary,
+                            onSurface = NuvixColors.LightTextPrimary,
+                            onSurfaceVariant = NuvixColors.LightTextSecondary
                         )
                     }
                 }
@@ -1397,7 +1413,10 @@ fun NuvixApp(
 
     val activeConfig = configs.find { it.id == selectedId }
 
+    val isDarkUi = isSystemInDarkTheme() && repo.getThemeMode() == ThemeMode.SYSTEM || repo.getThemeMode() == ThemeMode.DARK
+    NuvixMeshBackground(isDark = isDarkUi) {
     Scaffold(
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             val visibleFilteredIds = remember(configs, searchQuery, protocolFilter, customCategories) {
@@ -1590,17 +1609,28 @@ fun NuvixApp(
                                     .clip(RoundedCornerShape(9.dp))
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Nuvix VPN",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column {
+                                Text(
+                                    text = "Nuvix VPN",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (currentTab == NavTab.HOME) {
+                                    Text(
+                                        text = "Secure • Fast • Reliable",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
+                        containerColor = Color.Transparent
                     ),
                     actions = {
                         if (currentTab == NavTab.SERVERS && configs.isNotEmpty()) {
@@ -1733,19 +1763,16 @@ fun NuvixApp(
             }
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp
-            ) {
-                NavTab.entries.forEach { tab ->
-                    NavigationBarItem(
+            NuvixFloatingBottomNav(
+                items = NavTab.entries.map { tab ->
+                    NuvixNavItem(
+                        label = tab.label,
+                        icon = tab.icon,
                         selected = currentTab == tab,
-                        onClick = { currentTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, fontSize = 11.sp, fontWeight = FontWeight.Medium) }
+                        onClick = { currentTab = tab }
                     )
                 }
-            }
+            )
         }
     ) { padding ->
         Box(
@@ -2818,6 +2845,7 @@ fun NuvixApp(
             }
         )
     }
+    }
 }
 
 @Composable
@@ -2864,200 +2892,195 @@ fun DashboardScreen(
     onSelectServerClick: () -> Unit,
     onPingClick: () -> Unit
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val isConnected = vpnState == VpnState.CONNECTED
     val isConnecting = vpnState == VpnState.CONNECTING
+    val isError = vpnState == VpnState.ERROR
 
-    val stateColor by animateColorAsState(
+    // Smooth rolling sparkline histories (real live metrics!)
+    val rxHistory = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
+    val txHistory = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
+    val jitterHistory = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
+    val lossHistory = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
+
+    LaunchedEffect(stats.rxSpeedBps, stats.txSpeedBps, vpnState) {
+        rxHistory.add(if (isConnected) stats.rxSpeedBps.toFloat() else 0f)
+        if (rxHistory.size > 14) rxHistory.removeAt(0)
+        txHistory.add(if (isConnected) stats.txSpeedBps.toFloat() else 0f)
+        if (txHistory.size > 14) txHistory.removeAt(0)
+    }
+    LaunchedEffect(jitterMs, packetLossPct) {
+        jitterHistory.add((jitterMs ?: 0.0).toFloat())
+        if (jitterHistory.size > 14) jitterHistory.removeAt(0)
+        lossHistory.add((packetLossPct ?: 0.0).toFloat())
+        if (lossHistory.size > 14) lossHistory.removeAt(0)
+    }
+
+    val stateRingColor by animateColorAsState(
         targetValue = when (vpnState) {
-            VpnState.CONNECTED -> Color(0xFF10B981)
+            VpnState.CONNECTED -> NuvixColors.EmeraldBright
             VpnState.CONNECTING -> Color(0xFFF59E0B)
-            VpnState.DISCONNECTING -> Color(0xFFF59E0B)
-            VpnState.ERROR -> Color(0xFFEF4444)
-            VpnState.DISCONNECTED -> MaterialTheme.colorScheme.primary
+            VpnState.DISCONNECTING -> Color(0xFF38BDF8)
+            VpnState.ERROR -> NuvixColors.Danger
+            VpnState.DISCONNECTED -> Color(0xFF4F8A82)
         },
-        animationSpec = tween(400),
-        label = "stateColor"
+        animationSpec = tween(420),
+        label = "ringColor"
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+    val infiniteTransition = rememberInfiniteTransition(label = "heroPulse")
     val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isConnecting) 1.16f else if (isConnected) 1.07f else 1f,
+        initialValue = 1.0f,
+        targetValue = if (isConnecting) 1.12f else if (isConnected) 1.06f else 1.01f,
         animationSpec = infiniteRepeatable(
-            animation = tween(if (isConnecting) 700 else 1600, easing = FastOutSlowInEasing),
+            animation = tween(if (isConnecting) 900 else 1900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulseScale"
     )
-    val buttonScale by animateFloatAsState(
-        targetValue = if (isConnecting) 0.96f else 1f,
-        label = "buttonScale"
-    )
 
+    val activeResolution = remember(activeConfig, engineMode) {
+        activeConfig?.let { EngineRouter.resolve(it, engineMode) }
+    }
+
+    val tnumStyle = TextStyle(fontFeatureSettings = "tnum")
+
+    // Fits cleanly on a single screen without scrolling on standard phones;
+    // gracefully scrolls on ultra-short / split-screen windows.
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 14.dp)
+            .padding(bottom = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Hero Connect Card
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
+        // 1. Engine & Active Protocol glassmorphic pill bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 24.dp, horizontal = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            NuvixGlassCard(
+                isDark = isDark,
+                cornerRadius = 999.dp,
+                modifier = Modifier.weight(0.42f)
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = stateColor.copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            text = when (vpnState) {
-                                VpnState.CONNECTED -> "Connected"
-                                VpnState.CONNECTING -> "Connecting..."
-                                VpnState.DISCONNECTING -> "Disconnecting..."
-                                VpnState.ERROR -> "Error"
-                                VpnState.DISCONNECTED -> "Disconnected"
-                            },
-                            color = stateColor,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
-
-                    if (isConnected) {
-                        val (qLabel, qColor) = when (connectionQuality) {
-                            ConnectionQuality.EXCELLENT -> "Excellent" to Color(0xFF10B981)
-                            ConnectionQuality.GOOD -> "Good" to Color(0xFFF59E0B)
-                            ConnectionQuality.UNSTABLE -> "Unstable" to Color(0xFFF97316)
-                            ConnectionQuality.POOR -> "Poor" to Color(0xFFEF4444)
-                            ConnectionQuality.IDLE -> "Checking" to Color(0xFF94A3B8)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = qColor.copy(alpha = 0.14f)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(qColor)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(qLabel, color = qColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                        }
-                    }
+                    Icon(
+                        Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = if (isDark) NuvixColors.EmeraldBright else NuvixColors.EmeraldDeep,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Engine: ${engineMode.label}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
 
-                Spacer(Modifier.height(10.dp))
-
-                val activeResolution = remember(activeConfig, engineMode) {
-                    activeConfig?.let { EngineRouter.resolve(it, engineMode) }
-                }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+            NuvixGlassCard(
+                isDark = isDark,
+                cornerRadius = 999.dp,
+                onClick = {
+                    when {
+                        activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol) -> onOpenWgLog()
+                        activeConfig != null && activeConfig.protocol.equals("OPENVPN", ignoreCase = true) -> onOpenOvpnLog()
+                        activeConfig != null && activeConfig.protocol.equals("SINGBOX", ignoreCase = true) -> onOpenSingBoxLog()
+                    }
+                },
+                modifier = Modifier.weight(0.58f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                text = "Engine: ${engineMode.label}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = when (activeResolution) {
-                                is EngineResolution.Incompatible -> Color(0xFFEF4444).copy(alpha = 0.14f)
-                                is EngineResolution.Ready -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                null -> MaterialTheme.colorScheme.surfaceVariant
-                            }
-                        ) {
-                            val activeText = when (activeResolution) {
-                                is EngineResolution.Ready ->
-                                    "Active Protocol: ${activeResolution.protocolLabel} • ${activeResolution.engine.coreName}"
-                                is EngineResolution.Incompatible ->
-                                    "Active Protocol: ${activeResolution.protocolLabel} • Incompatible"
-                                null -> "Active Protocol: None"
-                            }
-                            Text(
-                                text = activeText,
-                                modifier = (when {
-                                    activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol) ->
-                                        Modifier.clickable { onOpenWgLog() }
-                                    activeConfig != null && activeConfig.protocol.equals("OPENVPN", ignoreCase = true) ->
-                                        Modifier.clickable { onOpenOvpnLog() }
-                                    else -> Modifier
-                                }).padding(horizontal = 12.dp, vertical = 5.dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = when (activeResolution) {
-                                    is EngineResolution.Incompatible -> Color(0xFFEF4444)
-                                    is EngineResolution.Ready -> MaterialTheme.colorScheme.primary
-                                    null -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    Icon(
+                        Icons.Rounded.RocketLaunch,
+                        contentDescription = null,
+                        tint = if (activeResolution is EngineResolution.Incompatible) NuvixColors.Danger else NuvixColors.Emerald,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    val protoLabel = when (activeResolution) {
+                        is EngineResolution.Ready -> "Active: ${activeResolution.protocolLabel}"
+                        is EngineResolution.Incompatible -> "${activeResolution.protocolLabel} • Incompatible"
+                        null -> "No Protocol"
                     }
-
+                    Text(
+                        text = protoLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
+        }
 
-                Spacer(Modifier.height(8.dp))
-
+        // 2. Hero Power Button + Ambient World-Dot Halo + Floating Dark-Teal Timer Pill
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(216.dp)
+        ) {
+            NuvixHeroBackdrop(
+                glowColor = stateRingColor,
+                modifier = Modifier.fillMaxSize()
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(146.dp)
+                    modifier = Modifier.size(156.dp)
                 ) {
+                    // Outer breathing halo
                     Box(
                         modifier = Modifier
-                            .size(140.dp)
+                            .size(150.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
-                            .background(stateColor.copy(alpha = if (isConnected) 0.22f else if (isConnecting) 0.18f else 0.09f))
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        stateRingColor.copy(alpha = if (isConnected || isConnecting) 0.42f else 0.18f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
                     )
+                    // Main deep-emerald glowing circular connect button
                     Surface(
                         onClick = onToggleConnect,
                         shape = CircleShape,
-                        shadowElevation = if (isConnected) 14.dp else 8.dp,
                         color = Color.Transparent,
-                        modifier = Modifier
-                            .size(116.dp)
-                            .scale(buttonScale)
+                        shadowElevation = if (isConnected) 16.dp else 10.dp,
+                        border = BorderStroke(3.dp, stateRingColor),
+                        modifier = Modifier.size(128.dp)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(
-                                    Brush.linearGradient(
-                                        listOf(stateColor, stateColor.copy(alpha = 0.78f))
+                                    Brush.verticalGradient(
+                                        if (isConnected) listOf(Color(0xFF0A6652), Color(0xFF032E27))
+                                        else if (isConnecting) listOf(Color(0xFF5A4512), Color(0xFF2B2108))
+                                        else if (isError) listOf(Color(0xFF6B1E1E), Color(0xFF330F0F))
+                                        else listOf(Color(0xFF174A45), Color(0xFF0A2926))
                                     )
                                 )
                         ) {
@@ -3066,227 +3089,357 @@ fun DashboardScreen(
                                     CircularProgressIndicator(
                                         color = Color.White,
                                         strokeWidth = 3.dp,
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(34.dp)
                                     )
                                 } else {
                                     Icon(
                                         Icons.Rounded.PowerSettingsNew,
                                         contentDescription = "Toggle VPN",
                                         tint = Color.White,
-                                        modifier = Modifier.size(42.dp)
+                                        modifier = Modifier.size(40.dp)
                                     )
                                 }
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = when {
-                                        isConnected -> "Disconnect"
+                                        isConnected -> "Connected"
                                         isConnecting -> "Connecting"
+                                        isError -> "Retry"
                                         else -> "Connect"
                                     },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    fontSize = 13.sp
                                 )
+                                if (isConnected) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = NuvixColors.EmeraldBright,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.heightIn(min = 28.dp)
-                ) {
-                    Text(
-                        text = if (vpnState == VpnState.ERROR) statusMsg else formatDuration(elapsedSeconds),
-                        fontSize = if (vpnState == VpnState.ERROR) 12.sp else 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (vpnState == VpnState.ERROR) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (vpnState == VpnState.ERROR && activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
-                            Modifier.clickable { onOpenWgLog() }
-                        } else {
-                            Modifier
+                // Floating Dark-Teal Timer Pill right beneath the button
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 6.dp,
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, Color(0x406EE7B7)),
+                    modifier = Modifier
+                        .background(
+                            Brush.horizontalGradient(listOf(Color(0xFF0B3631), Color(0xFF154E48), Color(0xFF0B3631))),
+                            RoundedCornerShape(999.dp)
+                        )
+                        .clickable(enabled = isError && activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
+                            onOpenWgLog()
                         }
-                    )
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = if (isError) NuvixColors.Danger else NuvixColors.EmeraldBright,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isError) statusMsg.take(28) else formatDuration(elapsedSeconds),
+                                color = if (isError) Color(0xFFFCA5A5) else Color.White,
+                                style = tnumStyle,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (isError) 12.sp else 18.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        val lastConnText = if (lastConnectedAtMs > 0L) {
+                            "Last Connected: ${formatHourMinute(lastConnectedAtMs)}"
+                        } else {
+                            "Last Connected: Not Connected"
+                        }
+                        Text(
+                            text = lastConnText,
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 1
+                        )
+                    }
                 }
-
-                Spacer(Modifier.height(4.dp))
-                val lastConnText = if (lastConnectedAtMs > 0L) {
-                    "Last Connected: ${formatHourMinute(lastConnectedAtMs)}"
-                } else {
-                    "Last Connected: Not Connected"
-                }
-                Text(
-                    text = lastConnText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        // 3. Split Glass Active Server Card (left: info | right: dark-emerald Ping panel)
+        val pingCtx = LocalContext.current
+        val pGood = remember(pingCtx) { ConfigRepository(pingCtx).getPingGoodMs() }
+        val pWarn = remember(pingCtx) { ConfigRepository(pingCtx).getPingWarnMs() }
+        val displayLatency = if (isConnected && liveLatencyMs != null) liveLatencyMs else activeConfig?.latencyMs
+        val pingColor = when {
+            displayLatency == null -> NuvixColors.EmeraldBright
+            displayLatency < 0 -> Color(0xFFFCA5A5)
+            displayLatency < pGood -> NuvixColors.EmeraldBright
+            displayLatency < pWarn -> Color(0xFFFCD34D)
+            else -> Color(0xFFFCA5A5)
+        }
 
-        // Active Server Card with Exit Country, Protocol, and Latency
-        Surface(
+        NuvixGlassCard(
+            isDark = isDark,
+            cornerRadius = 20.dp,
             onClick = onSelectServerClick,
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .height(IntrinsicSize.Min),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    modifier = Modifier.size(44.dp)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isConnected && exitLocation != null && exitLocation.flagEmoji.isNotBlank()) {
-                            Text(exitLocation.flagEmoji, fontSize = 22.sp)
-                        } else {
-                            Icon(
-                                Icons.Rounded.Dns,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = activeConfig?.remark ?: "No Server Selected",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (activeConfig != null) {
-                            Spacer(Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = activeConfig.protocol,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = NuvixColors.Emerald.copy(alpha = 0.16f),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isConnected && exitLocation != null && exitLocation.flagEmoji.isNotBlank()) {
+                                Text(exitLocation.flagEmoji, fontSize = 20.sp)
+                            } else {
+                                Icon(Icons.Rounded.Dns, contentDescription = null, tint = NuvixColors.Emerald, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
-                    Text(
-                        text = when {
-                            isConnected && exitLocation != null -> "${exitLocation.countryName} • ${exitLocation.ip}"
-                            isConnected -> "Detecting exit country..."
-                            activeConfig != null -> "${activeConfig.address}:${activeConfig.port}"
-                            else -> "Tap to choose or add a server"
-                        },
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = activeConfig?.remark ?: "No Server Selected",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (activeConfig != null) {
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = NuvixColors.Emerald.copy(alpha = 0.18f)
+                                ) {
+                                    Text(
+                                        text = activeConfig.protocol,
+                                        color = if (isDark) NuvixColors.EmeraldBright else NuvixColors.EmeraldDeep,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = when {
+                                isConnected && exitLocation != null -> "${exitLocation.countryName} • ${exitLocation.ip}"
+                                activeConfig != null -> "${activeConfig.address}:${activeConfig.port}"
+                                else -> "Tap to select a server"
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                if (activeConfig != null) {
-                    TextButton(onClick = onPingClick, enabled = !isTestingPing) {
-                        val displayLatency = if (isConnected && liveLatencyMs != null) liveLatencyMs else activeConfig.latencyMs
+
+                // Right dark-emerald Ping panel
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .width(86.dp)
+                        .fillMaxHeight()
+                        .background(
+                            Brush.verticalGradient(listOf(Color(0xFF14524B), Color(0xFF0C3833)))
+                        )
+                        .clickable(enabled = activeConfig != null && !isTestingPing) { onPingClick() }
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         val pingLabel = when {
                             isTestingPing -> "..."
-                            displayLatency == null -> "Ping"
-                            displayLatency < 0 -> "Timeout"
+                            displayLatency == null -> "Tap"
+                            displayLatency < 0 -> "Err"
                             else -> "$displayLatency ms"
                         }
-                        Text(pingLabel, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = pingLabel,
+                            color = pingColor,
+                            style = tnumStyle,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Ping",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        // Stable 2-Column Live & Session Traffic Grid (No Layout Shift)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricCard(
+        // 4. 2x2 Live Metrics Grid with Glowing Badges & Smooth Sparklines
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            NuvixSparkMetricCard(
+                isDark = isDark,
                 title = "Download Live",
                 value = "${formatBytes(stats.rxSpeedBps)}/s",
                 icon = Icons.Rounded.ArrowDownward,
-                accent = Color(0xFF10B981),
+                accent = NuvixColors.Download,
+                points = rxHistory.toList(),
                 modifier = Modifier.weight(1f)
             )
-            MetricCard(
+            NuvixSparkMetricCard(
+                isDark = isDark,
                 title = "Upload Live",
                 value = "${formatBytes(stats.txSpeedBps)}/s",
                 icon = Icons.Rounded.ArrowUpward,
-                accent = Color(0xFF38BDF8),
+                accent = NuvixColors.Upload,
+                points = txHistory.toList(),
                 modifier = Modifier.weight(1f)
             )
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricCard(
-                title = "Total Download",
-                value = formatBytes(sessionTotalRxBytes),
-                icon = Icons.Rounded.ArrowDownward,
-                accent = Color(0xFF10B981),
-                modifier = Modifier.weight(1f)
-            )
-            MetricCard(
-                title = "Total Upload",
-                value = formatBytes(sessionTotalTxBytes),
-                icon = Icons.Rounded.ArrowUpward,
-                accent = Color(0xFF38BDF8),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val jitterLabel = jitterMs?.let { String.format(java.util.Locale.US, "%.1f ms", it) } ?: "N/A"
-            val lossLabel = packetLossPct?.let { String.format(java.util.Locale.US, "%.0f%%", it) } ?: "N/A"
-            MetricCard(
+            val lossLabel = packetLossPct?.let { String.format(java.util.Locale.US, "%.0f %%", it) } ?: "N/A"
+            NuvixSparkMetricCard(
+                isDark = isDark,
                 title = "Jitter",
                 value = jitterLabel,
-                icon = Icons.Rounded.Timeline,
-                accent = Color(0xFF8B5CF6),
+                icon = Icons.Rounded.GraphicEq,
+                accent = NuvixColors.Jitter,
+                points = jitterHistory.toList(),
                 modifier = Modifier.weight(1f)
             )
-            MetricCard(
+            NuvixSparkMetricCard(
+                isDark = isDark,
                 title = "Packet Loss",
                 value = lossLabel,
-                icon = Icons.Rounded.SignalCellularAlt,
-                accent = if ((packetLossPct ?: 0.0) > 10.0) Color(0xFFEF4444) else Color(0xFFF59E0B),
+                icon = Icons.Rounded.Shield,
+                accent = NuvixColors.PacketLoss,
+                points = lossHistory.toList(),
                 modifier = Modifier.weight(1f)
             )
         }
 
+        // 5. Merged Glass Total Download / Total Upload Card
+        NuvixGlassCard(
+            isDark = isDark,
+            cornerRadius = 20.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    NuvixGlowBadge(icon = Icons.Rounded.ArrowDownward, color = NuvixColors.Download, size = 34.dp, iconSize = 17.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Total Download", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(formatBytes(sessionTotalRxBytes), style = tnumStyle, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(34.dp)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                )
+                Spacer(Modifier.width(12.dp))
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    NuvixGlowBadge(icon = Icons.Rounded.ArrowUpward, color = NuvixColors.Upload, size = 34.dp, iconSize = 17.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Total Upload", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(formatBytes(sessionTotalTxBytes), style = tnumStyle, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
 
+@Composable
+private fun NuvixSparkMetricCard(
+    isDark: Boolean,
+    title: String,
+    value: String,
+    icon: ImageVector,
+    accent: Color,
+    points: List<Float>,
+    modifier: Modifier = Modifier
+) {
+    NuvixGlassCard(
+        isDark = isDark,
+        cornerRadius = 18.dp,
+        accentTint = accent,
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NuvixGlowBadge(icon = icon, color = accent, size = 32.dp, iconSize = 16.dp)
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = value,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            NuvixSparkline(
+                points = points,
+                color = accent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .padding(top = 4.dp)
+            )
+        }
     }
 }
 

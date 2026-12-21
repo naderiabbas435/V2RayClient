@@ -155,8 +155,8 @@ class ConfigRepository(context: Context) {
     }
 
     fun getEnglishFont(): EnglishFont {
-        val name = prefs.getString(KEY_ENGLISH_FONT, EnglishFont.MANROPE.name)
-        return try { EnglishFont.valueOf(name ?: EnglishFont.MANROPE.name) } catch (_: Exception) { EnglishFont.MANROPE }
+        val name = prefs.getString(KEY_ENGLISH_FONT, EnglishFont.PLUS_JAKARTA_SANS.name)
+        return try { EnglishFont.valueOf(name ?: EnglishFont.PLUS_JAKARTA_SANS.name) } catch (_: Exception) { EnglishFont.PLUS_JAKARTA_SANS }
     }
     fun setEnglishFont(font: EnglishFont) {
         prefs.edit().putString(KEY_ENGLISH_FONT, font.name).apply()

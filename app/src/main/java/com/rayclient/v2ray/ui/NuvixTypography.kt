@@ -116,7 +116,7 @@ object NuvixTypography {
 
     fun buildTypography(
         context: Context,
-        englishFont: EnglishFont = EnglishFont.MANROPE,
+        englishFont: EnglishFont = EnglishFont.PLUS_JAKARTA_SANS,
         persianFont: PersianFont = PersianFont.VAZIRMATN
     ): Typography {
         val fallbackFamily = composePersianFamily(persianFont)
