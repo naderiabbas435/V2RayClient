@@ -27,8 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Pixel-faithful Nuvix VPN Glassmorphic Design System (v3.5.1).
- * Uses pure Brush/Box glass rendering (zero nested Surface elevation artifacts / white inner boxes).
+ * Refined Nuvix VPN Glassmorphic & Controlled Neon Design System (v3.5.2).
+ * Lightweight pure Compose Canvas/Brush rendering — zero heavy blur/shadow shaders.
  */
 object NuvixColors {
     // Primary Brand & Semantic Accents
@@ -47,12 +47,12 @@ object NuvixColors {
     val PacketLossBright = Color(0xFFF59E0B)
     val Danger = Color(0xFFEF4444)
 
-    // Rich Mint / Turquoise Atmospheric Palette (matches reference 35ecfd88.png)
+    // Rich Mint / Turquoise Atmospheric Palette
     val LightBgTop = Color(0xFFE7FAF7)
-    val LightBgUpperMid = Color(0xFF9EEAD9)
-    val LightBgMid = Color(0xFF7FDCC9)
-    val LightBgLowerMid = Color(0xFFC5F3EA)
-    val LightBgBottom = Color(0xFFDFF7F3)
+    val LightBgUpperMid = Color(0xFF9CE9D8)
+    val LightBgMid = Color(0xFF7CDAC7)
+    val LightBgLowerMid = Color(0xFFC0F1E7)
+    val LightBgBottom = Color(0xFFDDF6F2)
     val LightGlassStrong = Color(0xCCFFFFFF)
     val LightGlassBorder = Color(0xCCFFFFFF)
     val LightTextPrimary = Color(0xFF072320)
@@ -62,22 +62,21 @@ object NuvixColors {
     val DarkBgTop = Color(0xFF051413)
     val DarkBgMid = Color(0xFF0B2A26)
     val DarkBgBottom = Color(0xFF061716)
-    val DarkGlassBorder = Color(0x406EE7B7)
+    val DarkGlassBorder = Color(0x456EE7B7)
     val DarkTextPrimary = Color(0xFFECFDF5)
     val DarkTextSecondary = Color(0xFF91B7AE)
 
     fun glassBrush(isDark: Boolean): Brush = if (isDark) {
-        Brush.verticalGradient(listOf(Color(0xB80E2F2B), Color(0x9E08201D)))
+        Brush.verticalGradient(listOf(Color(0xC00F322E), Color(0xA608201D)))
     } else {
-        Brush.verticalGradient(listOf(Color(0x99FFFFFF), Color(0x55DCF8F2)))
+        Brush.verticalGradient(listOf(Color(0xADFFFFFF), Color(0x66DAF7F1)))
     }
 
     fun glassBorder(isDark: Boolean): Color = if (isDark) DarkGlassBorder else LightGlassBorder
 }
 
 /**
- * Rich mint-turquoise gradient canvas with diagonal frosted light ribbons & radial emerald glow.
- * Pure native Compose Canvas — zero bitmap background.
+ * Rich mint-turquoise atmospheric gradient canvas with subtle diagonal light sheen & emerald aura.
  */
 @Composable
 fun NuvixMeshBackground(
@@ -108,23 +107,23 @@ fun NuvixMeshBackground(
             val w = size.width
             val h = size.height
 
-            // Soft diagonal upper-right luminous sheen
+            // Soft upper-right sheen
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = if (isDark) listOf(Color(0x2800E59B), Color.Transparent)
-                    else listOf(Color(0xAAFFFFFF), Color.Transparent),
-                    center = Offset(w * 0.90f, h * 0.06f),
-                    radius = w * 0.72f
+                    colors = if (isDark) listOf(Color(0x2200E59B), Color.Transparent)
+                    else listOf(Color(0xA6FFFFFF), Color.Transparent),
+                    center = Offset(w * 0.92f, h * 0.05f),
+                    radius = w * 0.70f
                 ),
-                center = Offset(w * 0.90f, h * 0.06f),
-                radius = w * 0.72f
+                center = Offset(w * 0.92f, h * 0.05f),
+                radius = w * 0.70f
             )
 
-            // Vivid turquoise-emerald center aura behind Connect button
+            // Centered atmospheric glow behind Connect hero
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = if (isDark) listOf(Color(0x3800D08E), Color.Transparent)
-                    else listOf(Color(0x8835DFBE), Color.Transparent),
+                    colors = if (isDark) listOf(Color(0x3000D08E), Color.Transparent)
+                    else listOf(Color(0x7832DCBA), Color.Transparent),
                     center = Offset(w * 0.50f, h * 0.28f),
                     radius = w * 0.68f
                 ),
@@ -132,31 +131,15 @@ fun NuvixMeshBackground(
                 radius = w * 0.68f
             )
 
-            // Diagonal silk ribbon sweep behind metrics
-            val ribbon = Path().apply {
-                moveTo(0f, h * 0.44f)
-                cubicTo(w * 0.30f, h * 0.52f, w * 0.70f, h * 0.38f, w, h * 0.46f)
-                lineTo(w, h * 0.64f)
-                cubicTo(w * 0.70f, h * 0.56f, w * 0.30f, h * 0.70f, 0f, h * 0.62f)
-                close()
-            }
-            drawPath(
-                path = ribbon,
-                brush = Brush.horizontalGradient(
-                    colors = if (isDark) listOf(Color(0x1400E59B), Color(0x0A0284C7))
-                    else listOf(Color(0x55FFFFFF), Color(0x337CE8D8))
-                )
-            )
-
             // Subtle lower-left cool cyan balance glow
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = if (isDark) listOf(Color(0x220284C7), Color.Transparent)
-                    else listOf(Color(0x5573D2FF), Color.Transparent),
-                    center = Offset(w * 0.14f, h * 0.78f),
+                    colors = if (isDark) listOf(Color(0x1E0284C7), Color.Transparent)
+                    else listOf(Color(0x4873D2FF), Color.Transparent),
+                    center = Offset(w * 0.14f, h * 0.80f),
                     radius = w * 0.65f
                 ),
-                center = Offset(w * 0.14f, h * 0.78f),
+                center = Offset(w * 0.14f, h * 0.80f),
                 radius = w * 0.65f
             )
         }
@@ -165,7 +148,7 @@ fun NuvixMeshBackground(
 }
 
 /**
- * Pure translucent glass card — NO inner Surface elevation rectangle!
+ * Pure translucent glass card with subtle luminous top-edge neon rim.
  */
 @Composable
 fun NuvixGlassCard(
@@ -177,11 +160,16 @@ fun NuvixGlassCard(
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val borderColor = accentTint?.copy(alpha = if (isDark) 0.42f else 0.34f) ?: NuvixColors.glassBorder(isDark)
+    val borderBrush = Brush.verticalGradient(
+        colors = listOf(
+            if (isDark) Color(0x66A7F3D0) else Color(0xF0FFFFFF),
+            accentTint?.copy(alpha = if (isDark) 0.45f else 0.38f) ?: NuvixColors.glassBorder(isDark).copy(alpha = 0.55f)
+        )
+    )
     val bgBrush = if (accentTint != null && !isDark) {
-        Brush.verticalGradient(listOf(Color(0xA6FFFFFF), accentTint.copy(alpha = 0.09f)))
+        Brush.verticalGradient(listOf(Color(0xB8FFFFFF), accentTint.copy(alpha = 0.11f)))
     } else if (accentTint != null && isDark) {
-        Brush.verticalGradient(listOf(Color(0xBF0F302C), accentTint.copy(alpha = 0.16f)))
+        Brush.verticalGradient(listOf(Color(0xC70F322E), accentTint.copy(alpha = 0.18f)))
     } else {
         NuvixColors.glassBrush(isDark)
     }
@@ -189,38 +177,40 @@ fun NuvixGlassCard(
         modifier = modifier
             .clip(shape)
             .background(bgBrush, shape)
-            .border(1.dp, borderColor, shape)
+            .border(1.1.dp, borderBrush, shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         content = content
     )
 }
 
 /**
- * Multi-layered glowing circular badge (matches Download/Upload/Jitter/Packet Loss badges).
+ * Controlled Neon Glowing Circle Badge for metrics (Download/Upload/Jitter/Packet Loss).
  */
 @Composable
 fun NuvixGlowBadge(
     icon: ImageVector,
     color: Color,
-    size: Dp = 36.dp,
-    iconSize: Dp = 18.dp
+    size: Dp = 38.dp,
+    iconSize: Dp = 19.dp
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(size)
             .background(
-                Brush.radialGradient(listOf(color.copy(alpha = 0.34f), color.copy(alpha = 0.06f))),
+                Brush.radialGradient(
+                    listOf(color.copy(alpha = 0.45f), color.copy(alpha = 0.14f), Color.Transparent)
+                ),
                 CircleShape
             )
-            .border(1.dp, color.copy(alpha = 0.38f), CircleShape)
+            .border(1.dp, color.copy(alpha = 0.45f), CircleShape)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(size * 0.72f)
                 .background(
-                    Brush.verticalGradient(listOf(color.copy(alpha = 0.95f), color)),
+                    Brush.verticalGradient(listOf(color.copy(alpha = 0.92f), color)),
                     CircleShape
                 )
         ) {
@@ -235,7 +225,7 @@ fun NuvixGlowBadge(
 }
 
 /**
- * Smooth native Compose Canvas sparkline with translucent vertical area gradient.
+ * Smooth live sparkline with controlled dual-pass neon glow (lightweight, zero blur shader).
  */
 @Composable
 fun NuvixSparkline(
@@ -253,8 +243,8 @@ fun NuvixSparkline(
         val stepX = w / (data.size - 1).coerceAtLeast(1)
 
         val coords = data.mapIndexed { idx, v ->
-            val norm = (v / maxVal).coerceIn(0.10f, 0.88f)
-            Offset(idx * stepX, h - (norm * h * 0.82f))
+            val norm = (v / maxVal).coerceIn(0.10f, 0.86f)
+            Offset(idx * stepX, h - (norm * h * 0.80f))
         }
 
         val linePath = Path().apply {
@@ -277,9 +267,16 @@ fun NuvixSparkline(
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                colors = listOf(color.copy(alpha = 0.42f), color.copy(alpha = 0.04f))
+                colors = listOf(color.copy(alpha = 0.42f), color.copy(alpha = 0.03f))
             )
         )
+        // Soft neon outer halo pass
+        drawPath(
+            path = linePath,
+            color = color.copy(alpha = 0.28f),
+            style = Stroke(width = 5.5.dp.toPx(), cap = StrokeCap.Round)
+        )
+        // Crisp primary neon line
         drawPath(
             path = linePath,
             color = color,
@@ -289,41 +286,44 @@ fun NuvixSparkline(
 }
 
 /**
- * Real Equirectangular Dotted World Map Silhouette + glowing silk wave behind the Connect button.
- * Pure native Compose Canvas vector dots (zero bitmap).
+ * Refined, delicate dotted world map silhouette + subtle concentric tech rings behind Connect button.
+ * Clean, minimal, no messy wave lines.
  */
 private val WORLD_MAP_ROWS = arrayOf(
-    "0000000111110000000000011100000000000000",
-    "0000111111111100000001111111111100000000",
-    "0001111111111000001111111111111111100000",
-    "0000111111100000001111111111111111000000",
-    "0000011110000000001111111111111100000000",
-    "0000001100000000000111111111111000000000",
-    "0000000111000000000111111011100000000000",
-    "0000000011110000000011110001001100000000",
-    "0000000011111000000011110000000011100000",
-    "0000000001110000000001100000000111100000",
-    "0000000001100000000001100000000111000000",
-    "0000000000100000000000000000000000000000"
+    "00000011111000000000000111000000000000000000",
+    "00001111111111000000011111111111100000000000",
+    "00011111111110000001111111111111111110000000",
+    "00001111111000000001111111111111111100000000",
+    "00000111100000000001111111111111110000000000",
+    "00000011000000000000111111111111100000000000",
+    "00000001110000000000111111011110000000000000",
+    "00000000111100000000011110001001100000000000",
+    "00000000111110000000011110000000011100000000",
+    "00000000011100000000001100000000111110000000",
+    "00000000011000000000001100000000111100000000",
+    "00000000001000000000000000000000001000000000"
 )
 
 @Composable
 fun NuvixHeroBackdrop(
     glowColor: Color,
+    isConnected: Boolean,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        val cx = w / 2f
+        val cy = h * 0.40f
 
-        // Subtle dotted world map across hero width
+        // Delicate, evenly-spaced world map dots with edge fade
         val rows = WORLD_MAP_ROWS.size
         val cols = WORLD_MAP_ROWS[0].length
         val padX = w * 0.02f
-        val padY = h * 0.06f
+        val padY = h * 0.05f
         val cellW = (w - padX * 2f) / cols
         val cellH = (h * 0.72f) / rows
-        val dotRadius = minOf(cellW, cellH) * 0.28f
+        val dotRadius = minOf(cellW, cellH) * 0.19f
 
         for (r in 0 until rows) {
             val line = WORLD_MAP_ROWS[r]
@@ -331,8 +331,11 @@ fun NuvixHeroBackdrop(
                 if (line[c] == '1') {
                     val px = padX + c * cellW + cellW / 2f
                     val py = padY + r * cellH + cellH / 2f
+                    val dist = kotlin.math.hypot((px - cx) / (w * 0.52f), (py - cy) / (h * 0.52f))
+                    val edgeFade = (1.1f - dist).coerceIn(0.25f, 1.0f)
+                    val baseAlpha = if (isConnected) 0.19f else 0.12f
                     drawCircle(
-                        color = Color(0xFF0A6D5C).copy(alpha = 0.20f),
+                        color = Color(0xFF0A6D5C).copy(alpha = baseAlpha * edgeFade),
                         radius = dotRadius,
                         center = Offset(px, py)
                     )
@@ -340,35 +343,26 @@ fun NuvixHeroBackdrop(
             }
         }
 
-        // Luminous emerald/cyan silk wave sweeping under the button & timer
-        val wave1 = Path().apply {
-            moveTo(0f, h * 0.72f)
-            cubicTo(w * 0.28f, h * 0.90f, w * 0.68f, h * 0.56f, w, h * 0.76f)
-            lineTo(w, h)
-            lineTo(0f, h)
-            close()
-        }
-        drawPath(
-            path = wave1,
-            brush = Brush.verticalGradient(
-                colors = listOf(glowColor.copy(alpha = 0.24f), Color.Transparent)
-            )
+        // Subtle futuristic concentric tech rings centered behind Connect button
+        val rInner = minOf(w, h) * 0.36f
+        val rOuter = minOf(w, h) * 0.44f
+        drawCircle(
+            color = glowColor.copy(alpha = if (isConnected) 0.22f else 0.12f),
+            radius = rInner,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx())
         )
-        val waveStroke = Path().apply {
-            moveTo(0f, h * 0.72f)
-            cubicTo(w * 0.28f, h * 0.90f, w * 0.68f, h * 0.56f, w, h * 0.76f)
-        }
-        drawPath(
-            path = waveStroke,
-            color = glowColor.copy(alpha = 0.36f),
-            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+        drawCircle(
+            color = glowColor.copy(alpha = if (isConnected) 0.12f else 0.06f),
+            radius = rOuter,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx())
         )
     }
 }
 
 /**
- * Dark-Glass Floating Emerald Bottom Navigation Bar (matches reference 35ecfd88.png).
- * Pure Box/Brush chrome — zero inner white box artifacts.
+ * Compact Dark-Glass Floating Emerald Bottom Navigation Bar with neon active glow.
  */
 data class NuvixNavItem(
     val label: String,
@@ -382,26 +376,26 @@ fun NuvixFloatingBottomNav(
     items: List<NuvixNavItem>,
     modifier: Modifier = Modifier
 ) {
-    val barShape = RoundedCornerShape(28.dp)
+    val barShape = RoundedCornerShape(26.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(60.dp)
                 .clip(barShape)
                 .background(
                     brush = Brush.horizontalGradient(
-                        colors = listOf(Color(0xF0062622), Color(0xF00D3F39), Color(0xF0062622))
+                        colors = listOf(Color(0xF2062420), Color(0xF20E413B), Color(0xF2062420))
                     ),
                     shape = barShape
                 )
-                .border(1.dp, Color(0x556EE7B7), barShape)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .border(1.dp, Color(0x5A6EE7B7), barShape)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
@@ -412,38 +406,54 @@ fun NuvixFloatingBottomNav(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .clickable(onClick = item.onClick)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .width(if (item.selected) 68.dp else 40.dp)
-                            .height(30.dp)
-                            .then(
-                                if (item.selected) {
-                                    Modifier
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                listOf(Color(0xFF00D68F), Color(0xFF009B6A))
-                                            ),
-                                            RoundedCornerShape(999.dp)
-                                        )
-                                        .border(1.dp, Color(0x88A7F3D0), RoundedCornerShape(999.dp))
-                                } else Modifier
+                    Box(contentAlignment = Alignment.Center) {
+                        if (item.selected) {
+                            // Subtle radial neon emerald glow behind active pill
+                            Box(
+                                modifier = Modifier
+                                    .width(74.dp)
+                                    .height(34.dp)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(NuvixColors.EmeraldBright.copy(alpha = 0.42f), Color.Transparent)
+                                        ),
+                                        RoundedCornerShape(999.dp)
+                                    )
                             )
-                    ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.label,
-                            tint = if (item.selected) Color.White else Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier.size(20.dp)
-                        )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .width(if (item.selected) 64.dp else 38.dp)
+                                .height(28.dp)
+                                .then(
+                                    if (item.selected) {
+                                        Modifier
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(Color(0xFF00DB93), Color(0xFF009B6A))
+                                                ),
+                                                RoundedCornerShape(999.dp)
+                                            )
+                                            .border(1.dp, Color(0x99A7F3D0), RoundedCornerShape(999.dp))
+                                    } else Modifier
+                                )
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = if (item.selected) Color.White else Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = item.label,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = if (item.selected) FontWeight.Bold else FontWeight.Medium,
                         color = if (item.selected) Color.White else Color.White.copy(alpha = 0.75f),
                         maxLines = 1,
@@ -454,7 +464,7 @@ fun NuvixFloatingBottomNav(
                     Box(
                         modifier = Modifier
                             .width(1.dp)
-                            .height(22.dp)
+                            .height(20.dp)
                             .background(Color.White.copy(alpha = 0.16f))
                     )
                 }
