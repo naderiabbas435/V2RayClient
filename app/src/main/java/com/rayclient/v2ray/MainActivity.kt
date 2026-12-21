@@ -3031,12 +3031,12 @@ fun DashboardScreen(
             }
         }
 
-        // 2. Hero Power Button + Ambient World-Dot Halo + Floating Dark-Teal Timer Pill
+        // 2. Hero Power Button (bigger multi-layered neon glow) + Real Dotted World Map + Dark-Glass Timer Pill
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(216.dp)
+                .height(240.dp)
         ) {
             NuvixHeroBackdrop(
                 glowColor = stateRingColor,
@@ -3045,105 +3045,108 @@ fun DashboardScreen(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(156.dp)
+                    modifier = Modifier.size(182.dp)
                 ) {
-                    // Outer breathing halo
+                    // Layer 1: Wide breathing neon radial glow
                     Box(
                         modifier = Modifier
-                            .size(150.dp)
+                            .size(180.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
                             .background(
                                 Brush.radialGradient(
                                     listOf(
-                                        stateRingColor.copy(alpha = if (isConnected || isConnecting) 0.42f else 0.18f),
+                                        stateRingColor.copy(alpha = if (isConnected || isConnecting) 0.50f else 0.22f),
+                                        stateRingColor.copy(alpha = if (isConnected) 0.16f else 0.05f),
                                         Color.Transparent
                                     )
                                 )
                             )
                     )
-                    // Main deep-emerald glowing circular connect button
-                    Surface(
-                        onClick = onToggleConnect,
-                        shape = CircleShape,
-                        color = Color.Transparent,
-                        shadowElevation = if (isConnected) 16.dp else 10.dp,
-                        border = BorderStroke(3.dp, stateRingColor),
-                        modifier = Modifier.size(128.dp)
+                    // Layer 2: Frosted luminous mid ring
+                    Box(
+                        modifier = Modifier
+                            .size(156.dp)
+                            .clip(CircleShape)
+                            .background(Color.Transparent)
+                            .border(2.5.dp, stateRingColor.copy(alpha = 0.72f), CircleShape)
+                    )
+                    // Layer 3: Deep emerald glass sphere with bright neon inner ring (pure Box, zero Surface white box)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(140.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.verticalGradient(
+                                    if (isConnected) listOf(Color(0xFF0A6D57), Color(0xFF022B24))
+                                    else if (isConnecting) listOf(Color(0xFF6B5010), Color(0xFF2B2006))
+                                    else if (isError) listOf(Color(0xFF721D1D), Color(0xFF2E0B0B))
+                                    else listOf(Color(0xFF174E47), Color(0xFF082622))
+                                ),
+                                CircleShape
+                            )
+                            .border(2.5.dp, stateRingColor, CircleShape)
+                            .clickable(onClick = onToggleConnect)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        if (isConnected) listOf(Color(0xFF0A6652), Color(0xFF032E27))
-                                        else if (isConnecting) listOf(Color(0xFF5A4512), Color(0xFF2B2108))
-                                        else if (isError) listOf(Color(0xFF6B1E1E), Color(0xFF330F0F))
-                                        else listOf(Color(0xFF174A45), Color(0xFF0A2926))
-                                    )
-                                )
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                if (isConnecting) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 3.dp,
-                                        modifier = Modifier.size(34.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Rounded.PowerSettingsNew,
-                                        contentDescription = "Toggle VPN",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = when {
-                                        isConnected -> "Connected"
-                                        isConnecting -> "Connecting"
-                                        isError -> "Retry"
-                                        else -> "Connect"
-                                    },
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (isConnecting) {
+                                CircularProgressIndicator(
                                     color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
+                                    strokeWidth = 3.2.dp,
+                                    modifier = Modifier.size(40.dp)
                                 )
-                                if (isConnected) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Icon(
-                                        Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = NuvixColors.EmeraldBright,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                            } else {
+                                Icon(
+                                    Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = "Toggle VPN",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(46.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = when {
+                                    isConnected -> "Connected"
+                                    isConnecting -> "Connecting"
+                                    isError -> "Retry"
+                                    else -> "Connect"
+                                },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            if (isConnected) {
+                                Spacer(Modifier.height(2.dp))
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = NuvixColors.EmeraldBright,
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
                         }
                     }
                 }
 
-                // Floating Dark-Teal Timer Pill right beneath the button
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    shadowElevation = 6.dp,
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, Color(0x406EE7B7)),
+                // Pure dark-emerald frosted glass Timer Pill (zero nested Surface white box)
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
                         .background(
-                            Brush.horizontalGradient(listOf(Color(0xFF0B3631), Color(0xFF154E48), Color(0xFF0B3631))),
+                            Brush.horizontalGradient(
+                                listOf(Color(0xDB08312C), Color(0xEB13544B), Color(0xDB08312C))
+                            ),
                             RoundedCornerShape(999.dp)
                         )
+                        .border(1.dp, Color(0x556EE7B7), RoundedCornerShape(999.dp))
                         .clickable(enabled = isError && activeConfig != null && WireGuardManager.isWireGuardProtocol(activeConfig.protocol)) {
                             onOpenWgLog()
                         }
+                        .padding(horizontal = 24.dp, vertical = 6.dp)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
-                    ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 Icons.Rounded.Schedule,
@@ -3151,9 +3154,9 @@ fun DashboardScreen(
                                 tint = if (isError) NuvixColors.Danger else NuvixColors.EmeraldBright,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(7.dp))
                             Text(
-                                text = if (isError) statusMsg.take(28) else formatDuration(elapsedSeconds),
+                                text = if (isError) statusMsg.take(26) else formatDuration(elapsedSeconds),
                                 color = if (isError) Color(0xFFFCA5A5) else Color.White,
                                 style = tnumStyle,
                                 fontWeight = FontWeight.Bold,
@@ -3170,7 +3173,7 @@ fun DashboardScreen(
                         Text(
                             text = lastConnText,
                             fontSize = 10.sp,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = Color.White.copy(alpha = 0.80f),
                             maxLines = 1
                         )
                     }
@@ -3178,7 +3181,7 @@ fun DashboardScreen(
             }
         }
 
-        // 3. Split Glass Active Server Card (left: info | right: dark-emerald Ping panel)
+        // 3. Seamless Glass-to-Teal Split Active Server Card (left: server | right: compact Ping)
         val pingCtx = LocalContext.current
         val pGood = remember(pingCtx) { ConfigRepository(pingCtx).getPingGoodMs() }
         val pWarn = remember(pingCtx) { ConfigRepository(pingCtx).getPingWarnMs() }
@@ -3191,11 +3194,20 @@ fun DashboardScreen(
             else -> Color(0xFFFCA5A5)
         }
 
-        NuvixGlassCard(
-            isDark = isDark,
-            cornerRadius = 20.dp,
-            onClick = onSelectServerClick,
-            modifier = Modifier.fillMaxWidth()
+        val serverShape = RoundedCornerShape(20.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(serverShape)
+                .background(
+                    Brush.horizontalGradient(
+                        if (isDark) listOf(Color(0xC20E302C), Color(0xCC0D463F), Color(0xE00A352F))
+                        else listOf(Color(0xA6FFFFFF), Color(0x88DFF8F2), Color(0xCC124C45))
+                    ),
+                    serverShape
+                )
+                .border(1.dp, NuvixColors.glassBorder(isDark), serverShape)
+                .clickable(onClick = onSelectServerClick)
         ) {
             Row(
                 modifier = Modifier
@@ -3209,17 +3221,18 @@ fun DashboardScreen(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = NuvixColors.Emerald.copy(alpha = 0.16f),
-                        modifier = Modifier.size(40.dp)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(NuvixColors.Emerald.copy(alpha = 0.16f))
+                            .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(12.dp))
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (isConnected && exitLocation != null && exitLocation.flagEmoji.isNotBlank()) {
-                                Text(exitLocation.flagEmoji, fontSize = 20.sp)
-                            } else {
-                                Icon(Icons.Rounded.Dns, contentDescription = null, tint = NuvixColors.Emerald, modifier = Modifier.size(20.dp))
-                            }
+                        if (isConnected && exitLocation != null && exitLocation.flagEmoji.isNotBlank()) {
+                            Text(exitLocation.flagEmoji, fontSize = 20.sp)
+                        } else {
+                            Icon(Icons.Rounded.Dns, contentDescription = null, tint = NuvixColors.EmeraldDeep, modifier = Modifier.size(20.dp))
                         }
                     }
                     Spacer(Modifier.width(10.dp))
@@ -3235,20 +3248,23 @@ fun DashboardScreen(
                             )
                             if (activeConfig != null) {
                                 Spacer(Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = NuvixColors.Emerald.copy(alpha = 0.18f)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(NuvixColors.Emerald.copy(alpha = 0.20f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     Text(
                                         text = activeConfig.protocol,
                                         color = if (isDark) NuvixColors.EmeraldBright else NuvixColors.EmeraldDeep,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        maxLines = 1
                                     )
                                 }
                             }
                         }
+                        Spacer(Modifier.height(1.dp))
                         Text(
                             text = when {
                                 isConnected && exitLocation != null -> "${exitLocation.countryName} • ${exitLocation.ip}"
@@ -3263,17 +3279,23 @@ fun DashboardScreen(
                     }
                 }
 
-                // Right dark-emerald Ping panel
+                // Hairline divider before compact Ping zone
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 10.dp)
+                        .background(Color.White.copy(alpha = 0.35f))
+                )
+
+                // Compact Ping zone (78.dp)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .width(86.dp)
+                        .width(78.dp)
                         .fillMaxHeight()
-                        .background(
-                            Brush.verticalGradient(listOf(Color(0xFF14524B), Color(0xFF0C3833)))
-                        )
                         .clickable(enabled = activeConfig != null && !isTestingPing) { onPingClick() }
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                        .padding(horizontal = 6.dp, vertical = 10.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         val pingLabel = when {
@@ -3292,7 +3314,7 @@ fun DashboardScreen(
                         )
                         Text(
                             text = "Ping",
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = Color.White.copy(alpha = 0.85f),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
                         )
