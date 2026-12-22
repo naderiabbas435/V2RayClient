@@ -300,6 +300,28 @@ object SmartAppConnectManager {
         }
     }
 
+    fun isAccessibilityEnabled(context: Context): Boolean {
+        val enabledServices = runCatching {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        }.getOrNull() ?: return false
+        val target = "${context.packageName}/${SmartAppConnectAccessibilityService::class.java.name}"
+        val shortTarget = "${context.packageName}/.smartconnect.SmartAppConnectAccessibilityService"
+        return enabledServices.contains(target, ignoreCase = true) ||
+            enabledServices.contains(shortTarget, ignoreCase = true)
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        runCatching {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
         return pm.isIgnoringBatteryOptimizations(context.packageName)

@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Nuvix VPN</string>
     <string name="widget_description">Quick connect and status for Nuvix VPN</string>
+    <string name="smart_connect_accessibility_desc">Detects when selected apps (including Dual/Cloned and Work profile apps) move to the foreground so Smart App Connect can manage VPN automatically. Does not read screen content.</string>
 </resources>

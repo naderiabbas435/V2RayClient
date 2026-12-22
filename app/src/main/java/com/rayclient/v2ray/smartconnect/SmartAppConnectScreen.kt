@@ -89,6 +89,7 @@ fun SmartAppConnectScreen(
 
     var hasUsagePermission by remember { mutableStateOf(SmartAppConnectManager.hasUsageAccessPermission(context)) }
     var ignoringBattery by remember { mutableStateOf(SmartAppConnectManager.isIgnoringBatteryOptimizations(context)) }
+    var accessibilityEnabled by remember { mutableStateOf(SmartAppConnectManager.isAccessibilityEnabled(context)) }
     var showAppPicker by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
@@ -96,6 +97,7 @@ fun SmartAppConnectScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasUsagePermission = SmartAppConnectManager.hasUsageAccessPermission(context)
                 ignoringBattery = SmartAppConnectManager.isIgnoringBatteryOptimizations(context)
+                accessibilityEnabled = SmartAppConnectManager.isAccessibilityEnabled(context)
                 if (SmartAppConnectManager.getSettings(context).enabled && hasUsagePermission) {
                     SmartAppConnectManager.startMonitorService(context)
                 }
@@ -207,6 +209,50 @@ fun SmartAppConnectScreen(
                 if (!hasUsagePermission) {
                     TextButton(onClick = { SmartAppConnectManager.openUsageAccessSettings(context) }) {
                         Text("Grant", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Cross-user Dual / Cloned App Detection (Accessibility helper)
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = if (accessibilityEnabled) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { SmartAppConnectManager.openAccessibilitySettings(context) }
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    if (accessibilityEnabled) Icons.Rounded.CheckCircle else Icons.Rounded.Apps,
+                    contentDescription = null,
+                    tint = if (accessibilityEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (accessibilityEnabled) "Dual / Clone Detection Active" else "Enable Dual / Clone App Detection",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        if (accessibilityEnabled) "Accessibility helper detects Dual/Cloned apps across profiles."
+                        else "Required on Xiaomi/Samsung ROMs where Usage Access cannot see Dual Apps (user 999).",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!accessibilityEnabled) {
+                    TextButton(onClick = { SmartAppConnectManager.openAccessibilitySettings(context) }) {
+                        Text("Enable", fontWeight = FontWeight.Bold)
                     }
                 }
             }

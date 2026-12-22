@@ -64,6 +64,7 @@ class SmartAppConnectService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeInstance = this
         when (intent?.action) {
             ACTION_STOP -> {
                 stopMonitoringAndSelf()
@@ -83,6 +84,7 @@ class SmartAppConnectService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         monitorJob?.cancel()
         pendingDisconnectJob?.cancel()
         scope.cancel()
@@ -365,10 +367,32 @@ class SmartAppConnectService : Service() {
         stopSelf()
     }
 
+    fun handleExternalForegroundPackage(fg: String) {
+        if (fg.isBlank() || fg == packageName || fg in ignoredPackages) return
+        val cfg = SmartAppConnectManager.getSettings(this)
+        if (!cfg.enabled) return
+        if (fg != lastForegroundPkg) {
+            lastForegroundPkg = fg
+            handleForegroundChange(fg, cfg)
+        }
+    }
+
     companion object {
         const val ACTION_START = "com.rayclient.v2ray.SMART_CONNECT_START"
         const val ACTION_STOP = "com.rayclient.v2ray.SMART_CONNECT_STOP"
         private const val CHANNEL_ID = "nuvix_smart_connect_channel"
         private const val NOTIFICATION_ID = 4201
+
+        @Volatile
+        private var activeInstance: SmartAppConnectService? = null
+
+        fun notifyForegroundPackage(context: Context, pkg: String) {
+            val svc = activeInstance
+            if (svc != null) {
+                svc.handleExternalForegroundPackage(pkg)
+            } else if (SmartAppConnectManager.getSettings(context).enabled) {
+                SmartAppConnectManager.startMonitorService(context)
+            }
+        }
     }
 }
