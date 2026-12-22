@@ -46,8 +46,11 @@ class SmartAppConnectService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
     private var pendingDisconnectJob: Job? = null
+    private var pendingDisambigJob: Job? = null
 
     @Volatile private var lastForegroundPkg: String? = null
+    @Volatile private var lastUsageStatsPkg: String? = null
+    @Volatile private var lastUsageStatsSeenAtMs: Long = 0L
     @Volatile private var inSelectedApp: Boolean = false
     @Volatile private var attemptedForCurrentEntry: Boolean = false
     @Volatile private var lastEventQueryTimeMs: Long = 0L
@@ -87,6 +90,7 @@ class SmartAppConnectService : Service() {
         if (activeInstance === this) activeInstance = null
         monitorJob?.cancel()
         pendingDisconnectJob?.cancel()
+        pendingDisambigJob?.cancel()
         scope.cancel()
         super.onDestroy()
     }
@@ -161,6 +165,8 @@ class SmartAppConnectService : Service() {
 
                 val fg = queryLatestForegroundPackage()
                 if (fg != null && fg != packageName && fg !in ignoredPackages) {
+                    lastUsageStatsPkg = fg
+                    lastUsageStatsSeenAtMs = System.currentTimeMillis()
                     if (fg != lastForegroundPkg) {
                         lastForegroundPkg = fg
                         handleForegroundChange(fg, cfg, fromUsageStats = true)
@@ -389,6 +395,7 @@ class SmartAppConnectService : Service() {
 
         // If BOTH or NEITHER profile is selected for this package, handle immediately with zero delay
         if (mainSelected == cloneSelected) {
+            pendingDisambigJob?.cancel()
             val resolvedKey = if (mainSelected) "both:$fg" else "none:$fg"
             if (resolvedKey != lastForegroundPkg) {
                 lastForegroundPkg = resolvedKey
@@ -397,16 +404,22 @@ class SmartAppConnectService : Service() {
             return
         }
 
-        // Only ONE of Main or Clone is selected! Disambiguate using User 0 UsageStatsManager:
-        // UsageStatsManager on MIUI/Samsung Dual Apps ONLY sees User 0 (Main), never User 999 (Clone).
-        scope.launch {
-            delay(200L)
-            val seenInUser0 = hasRecentUser0Resume(fg, windowMs = 1800L)
+        // Only ONE profile (Main OR Clone) is selected!
+        // Cancel any previous in-flight check to prevent races during rapid app switching.
+        pendingDisambigJob?.cancel()
+        pendingDisambigJob = scope.launch {
+            delay(350L)
+            val now = System.currentTimeMillis()
+            val seenInUser0 = hasRecentUser0Resume(fg, windowMs = 4000L) ||
+                (lastUsageStatsPkg == fg && (now - lastUsageStatsSeenAtMs) < 4000L)
             val isTarget = when {
                 mainSelected && !cloneSelected -> seenInUser0
                 cloneSelected && !mainSelected -> !seenInUser0
                 else -> false
             }
+            SmartAppConnectManager.appendLog(
+                "Detect $fg: mainSel=$mainSelected cloneSel=$cloneSelected u0=$seenInUser0 -> ${if (isTarget) "MATCH" else "IGNORE"}"
+            )
             val tag = if (seenInUser0) "u0:$fg" else "clone:$fg"
             if (tag != lastForegroundPkg) {
                 lastForegroundPkg = tag
@@ -418,19 +431,30 @@ class SmartAppConnectService : Service() {
     private fun hasRecentUser0Resume(pkg: String, windowMs: Long): Boolean {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return false
         val now = System.currentTimeMillis()
-        val events = runCatching { usm.queryEvents(now - windowMs, now) }.getOrNull() ?: return false
-        val event = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val isFg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
-            } else {
-                @Suppress("DEPRECATION")
-                event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+        // 1) Check UsageEvents in User 0
+        val events = runCatching { usm.queryEvents(now - windowMs, now + 500L) }.getOrNull()
+        if (events != null) {
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val isFg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
+                } else {
+                    @Suppress("DEPRECATION")
+                    event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+                }
+                if (isFg && event.packageName == pkg) {
+                    return true
+                }
             }
-            if (isFg && event.packageName == pkg) {
-                return true
-            }
+        }
+        // 2) Fallback: check UsageStats.lastTimeUsed (updates synchronously on some OEM ROMs like MIUI/HyperOS)
+        val statsList = runCatching {
+            usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - 60_000L, now + 500L)
+        }.getOrNull()
+        if (!statsList.isNullOrEmpty()) {
+            val recent = statsList.any { it.packageName == pkg && it.lastTimeUsed >= (now - windowMs) }
+            if (recent) return true
         }
         return false
     }
