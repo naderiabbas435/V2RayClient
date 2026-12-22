@@ -1,22 +1,14 @@
 package com.rayclient.v2ray.smartconnect
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.rayclient.v2ray.MainActivity
-import com.rayclient.v2ray.R
 import com.rayclient.v2ray.data.ConfigRepository
 import com.rayclient.v2ray.vpn.EngineResolution
 import com.rayclient.v2ray.vpn.EngineRouter
@@ -38,8 +30,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Lightweight background monitor service for Smart App Connect.
- * Uses UsageStatsManager.queryEvents() to detect real foreground app transitions
- * without polling processes or disconnecting on transient system UI overlays.
+ * Runs WITHOUT startForeground() so NO permanent "Monitoring X apps" notification
+ * appears in the Notification Bar, while VPN notifications remain 100% intact.
+ * Uses UsageStatsManager.queryEvents() with profile-aware package matching.
  */
 class SmartAppConnectService : Service() {
 
@@ -64,6 +57,9 @@ class SmartAppConnectService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Ensure any lingering legacy monitoring notification/channel is cleared immediately
+        SmartAppConnectManager.removeLegacyMonitoringChannel(this)
+
         when (intent?.action) {
             ACTION_STOP -> {
                 stopMonitoringAndSelf()
@@ -75,7 +71,6 @@ class SmartAppConnectService : Service() {
                     stopMonitoringAndSelf()
                     return START_NOT_STICKY
                 }
-                startForegroundCompat()
                 startMonitorLoop()
                 return START_STICKY
             }
@@ -87,59 +82,6 @@ class SmartAppConnectService : Service() {
         pendingDisconnectJob?.cancel()
         scope.cancel()
         super.onDestroy()
-    }
-
-    private fun startForegroundCompat() {
-        ensureChannel()
-        val notif = buildNotification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                NOTIFICATION_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
-        }
-    }
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        "Smart App Connect",
-                        NotificationManager.IMPORTANCE_MIN
-                    ).apply {
-                        description = "Monitors selected apps to automatically manage VPN connection."
-                        setShowBadge(false)
-                    }
-                )
-            }
-        }
-    }
-
-    private fun buildNotification(): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            3001,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val count = SmartAppConnectManager.getSettings(this).selectedPackages.size
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_nuvix)
-            .setContentTitle("Smart App Connect")
-            .setContentText("Monitoring $count selected ${if (count == 1) "app" else "apps"}")
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setContentIntent(pi)
-            .build()
     }
 
     private fun startMonitorLoop() {
@@ -193,9 +135,8 @@ class SmartAppConnectService : Service() {
     }
 
     private fun handleForegroundChange(fgPackage: String, cfg: SmartConnectSettings) {
-        val isTarget = fgPackage in cfg.selectedPackages
+        val isTarget = SmartAppConnectManager.matchesSelectedPackage(cfg.selectedPackages, fgPackage)
         if (isTarget) {
-            // Cancel any pending disconnect if user switched between selected apps or returned quickly
             pendingDisconnectJob?.cancel()
             pendingDisconnectJob = null
 
@@ -222,7 +163,6 @@ class SmartAppConnectService : Service() {
             attemptedForCurrentEntry = false
             SmartAppConnectManager.suppressedUntilExit = false
 
-            // Only auto-disconnect if VPN was started by Smart App Connect (never kill manual VPN!)
             if (SmartAppConnectManager.connectionSource.value != ConnectionSource.SMART_APP) {
                 return
             }
@@ -356,19 +296,11 @@ class SmartAppConnectService : Service() {
     private fun stopMonitoringAndSelf() {
         monitorJob?.cancel()
         pendingDisconnectJob?.cancel()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
         stopSelf()
     }
 
     companion object {
         const val ACTION_START = "com.rayclient.v2ray.SMART_CONNECT_START"
         const val ACTION_STOP = "com.rayclient.v2ray.SMART_CONNECT_STOP"
-        private const val CHANNEL_ID = "nuvix_smart_connect_channel"
-        private const val NOTIFICATION_ID = 4201
     }
 }

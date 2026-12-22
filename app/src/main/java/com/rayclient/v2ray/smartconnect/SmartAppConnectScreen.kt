@@ -68,12 +68,10 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.rayclient.v2ray.splittunnel.AppEntry
-import com.rayclient.v2ray.splittunnel.SplitTunnelingManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val smartAppIconCache = LruCache<String, Bitmap>(160)
+private val smartAppIconCache = LruCache<String, Bitmap>(200)
 
 @Composable
 fun SmartAppConnectScreen(
@@ -93,7 +91,6 @@ fun SmartAppConnectScreen(
     var ignoringBattery by remember { mutableStateOf(SmartAppConnectManager.isIgnoringBatteryOptimizations(context)) }
     var showAppPicker by remember { mutableStateOf(false) }
 
-    // Refresh permissions when returning from Android Settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -108,22 +105,29 @@ fun SmartAppConnectScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
+    var allApps by remember { mutableStateOf<List<SmartAppEntry>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         loadingApps = true
-        allApps = SplitTunnelingManager.loadInstalledApps(context)
+        allApps = SmartAppConnectManager.loadSelectableApps(context)
         loadingApps = false
     }
 
-    val appMap = remember(allApps) { allApps.associateBy { it.packageName } }
-    val selectedEntries = remember(saved.selectedPackages, appMap) {
-        saved.selectedPackages.map { pkg ->
-            appMap[pkg] ?: AppEntry(packageName = pkg, label = pkg, isSystemApp = false)
-        }.sortedBy { it.label.lowercase() }
+    val byKey = remember(allApps) { allApps.associateBy { it.selectionKey } }
+    val byPkg = remember(allApps) { allApps.associateBy { it.packageName } }
+    val selectedEntries = remember(saved.selectedPackages, byKey, byPkg) {
+        saved.selectedPackages.map { key ->
+            byKey[key]
+                ?: byPkg[SmartAppConnectManager.extractPackageName(key)]
+                ?: SmartAppEntry(
+                    selectionKey = key,
+                    packageName = SmartAppConnectManager.extractPackageName(key),
+                    userSerial = 0L,
+                    label = SmartAppConnectManager.extractPackageName(key)
+                )
+        }.sortedWith(compareBy({ it.label.lowercase() }, { it.userSerial }))
     }
 
-    // Back inside picker closes picker first before popping to Settings
     if (showAppPicker) {
         BackHandler(enabled = true) { showAppPicker = false }
         SmartAppPickerView(
@@ -167,7 +171,6 @@ fun SmartAppConnectScreen(
             }
         }
 
-        // Usage Access permission banner
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = if (hasUsagePermission) {
@@ -195,7 +198,7 @@ fun SmartAppConnectScreen(
                         fontSize = 13.sp
                     )
                     Text(
-                        if (hasUsagePermission) "Ready to detect foreground apps."
+                        if (hasUsagePermission) "Silent background monitoring active (no notification)."
                         else "Grant Usage Access so Nuvix can detect when selected apps open.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -209,7 +212,6 @@ fun SmartAppConnectScreen(
             }
         }
 
-        // Master Switch Card
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -230,7 +232,7 @@ fun SmartAppConnectScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Enable Smart App Connect", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        "Auto-connect VPN when selected apps open; disconnect after you exit all of them.",
+                        "Auto-connect VPN when selected apps (incl. Cloned/Dual apps) open.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -248,7 +250,6 @@ fun SmartAppConnectScreen(
             }
         }
 
-        // Last Selected Config Card
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -275,7 +276,6 @@ fun SmartAppConnectScreen(
             }
         }
 
-        // Disconnect Grace Delay
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -310,7 +310,6 @@ fun SmartAppConnectScreen(
             }
         }
 
-        // Selected Apps Section
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -343,7 +342,7 @@ fun SmartAppConnectScreen(
 
                 if (selectedEntries.isEmpty()) {
                     Text(
-                        "No apps selected yet. Tap Select to pick apps like Telegram or Instagram.",
+                        "No apps selected yet. Tap Select to pick apps including Dual/Cloned versions.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -354,7 +353,7 @@ fun SmartAppConnectScreen(
                             onRemove = {
                                 SmartAppConnectManager.saveSettings(
                                     context,
-                                    saved.copy(selectedPackages = saved.selectedPackages - app.packageName)
+                                    saved.copy(selectedPackages = saved.selectedPackages - app.selectionKey)
                                 )
                             }
                         )
@@ -363,7 +362,6 @@ fun SmartAppConnectScreen(
             }
         }
 
-        // Battery Optimization hint
         if (!ignoringBattery) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -386,7 +384,7 @@ fun SmartAppConnectScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Allow Unrestricted Background", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Text(
-                            "Tap to prevent Android from killing Smart App Connect in the background.",
+                            "Recommended so Android keeps silent Smart App Connect alive in the background.",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -395,7 +393,6 @@ fun SmartAppConnectScreen(
             }
         }
 
-        // Activity Log Card
         if (logs.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -415,11 +412,7 @@ fun SmartAppConnectScreen(
                         }
                     }
                     logs.takeLast(8).reversed().forEach { line ->
-                        Text(
-                            line,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(line, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -430,7 +423,7 @@ fun SmartAppConnectScreen(
 
 @Composable
 private fun SmartAppPickerView(
-    apps: List<AppEntry>,
+    apps: List<SmartAppEntry>,
     loading: Boolean,
     initialSelected: Set<String>,
     onBack: () -> Unit,
@@ -442,7 +435,11 @@ private fun SmartAppPickerView(
     val filtered = remember(apps, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) apps
-        else apps.filter { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+        else apps.filter {
+            it.label.lowercase().contains(q) ||
+                it.packageName.lowercase().contains(q) ||
+                (it.profileBadge?.lowercase()?.contains(q) == true)
+        }
     }
 
     Column(
@@ -467,7 +464,7 @@ private fun SmartAppPickerView(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search apps...") },
+            placeholder = { Text("Search apps or clones...") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
@@ -488,10 +485,10 @@ private fun SmartAppPickerView(
         ) {
             Text("${filtered.size} apps", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row {
-                TextButton(onClick = { selected = selected + filtered.map { it.packageName } }) {
+                TextButton(onClick = { selected = selected + filtered.map { it.selectionKey } }) {
                     Text("Select All", fontSize = 12.sp)
                 }
-                TextButton(onClick = { selected = selected - filtered.map { it.packageName }.toSet() }) {
+                TextButton(onClick = { selected = selected - filtered.map { it.selectionKey }.toSet() }) {
                     Text("Deselect All", fontSize = 12.sp)
                 }
             }
@@ -504,13 +501,13 @@ private fun SmartAppPickerView(
                 }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(filtered, key = { it.packageName }) { app ->
-                        val isChecked = app.packageName in selected
+                    items(filtered, key = { it.selectionKey }) { app ->
+                        val isChecked = app.selectionKey in selected
                         PickerAppRow(
                             app = app,
                             checked = isChecked,
                             onToggle = {
-                                selected = if (isChecked) selected - app.packageName else selected + app.packageName
+                                selected = if (isChecked) selected - app.selectionKey else selected + app.selectionKey
                             }
                         )
                     }
@@ -533,14 +530,14 @@ private fun SmartAppPickerView(
 }
 
 @Composable
-private fun SelectedAppRow(app: AppEntry, onRemove: () -> Unit) {
+private fun SelectedAppRow(app: SmartAppEntry, onRemove: () -> Unit) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.packageName), app.packageName) {
+    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.selectionKey), app.selectionKey) {
         if (value != null) return@produceState
         value = withContext(Dispatchers.IO) {
-            val d: Drawable? = SplitTunnelingManager.loadAppIcon(context, app.packageName)
+            val d: Drawable? = SmartAppConnectManager.loadAppIcon(context, app)
             d?.let {
-                runCatching { it.toBitmap(84, 84).also { bmp -> smartAppIconCache.put(app.packageName, bmp) } }.getOrNull()
+                runCatching { it.toBitmap(84, 84).also { bmp -> smartAppIconCache.put(app.selectionKey, bmp) } }.getOrNull()
             }
         }
     }
@@ -568,8 +565,37 @@ private fun SelectedAppRow(app: AppEntry, onRemove: () -> Unit) {
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(app.label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(app.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        app.label,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!app.profileBadge.isNullOrBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                app.profileBadge,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    app.packageName,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "Remove", modifier = Modifier.size(18.dp))
@@ -579,14 +605,14 @@ private fun SelectedAppRow(app: AppEntry, onRemove: () -> Unit) {
 }
 
 @Composable
-private fun PickerAppRow(app: AppEntry, checked: Boolean, onToggle: () -> Unit) {
+private fun PickerAppRow(app: SmartAppEntry, checked: Boolean, onToggle: () -> Unit) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.packageName), app.packageName) {
+    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.selectionKey), app.selectionKey) {
         if (value != null) return@produceState
         value = withContext(Dispatchers.IO) {
-            val d: Drawable? = SplitTunnelingManager.loadAppIcon(context, app.packageName)
+            val d: Drawable? = SmartAppConnectManager.loadAppIcon(context, app)
             d?.let {
-                runCatching { it.toBitmap(84, 84).also { bmp -> smartAppIconCache.put(app.packageName, bmp) } }.getOrNull()
+                runCatching { it.toBitmap(84, 84).also { bmp -> smartAppIconCache.put(app.selectionKey, bmp) } }.getOrNull()
             }
         }
     }
@@ -615,8 +641,37 @@ private fun PickerAppRow(app: AppEntry, checked: Boolean, onToggle: () -> Unit) 
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(app.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(app.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        app.label,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!app.profileBadge.isNullOrBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                app.profileBadge,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    app.packageName,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Checkbox(checked = checked, onCheckedChange = { onToggle() })
         }
