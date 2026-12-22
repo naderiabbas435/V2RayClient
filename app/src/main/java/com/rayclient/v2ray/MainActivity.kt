@@ -150,6 +150,9 @@ import com.rayclient.v2ray.dns.DnsSettingsManager
 import com.rayclient.v2ray.dns.DnsSettingsScreen
 import com.rayclient.v2ray.splittunnel.SplitTunnelingManager
 import com.rayclient.v2ray.splittunnel.SplitTunnelingScreen
+import androidx.compose.material.icons.rounded.AutoMode
+import com.rayclient.v2ray.smartconnect.SmartAppConnectManager
+import com.rayclient.v2ray.smartconnect.SmartAppConnectScreen
 import com.rayclient.v2ray.vpn.EngineRouter
 import com.rayclient.v2ray.vpn.ResolvedEngine
 import android.graphics.Bitmap
@@ -650,6 +653,7 @@ fun NuvixApp(
             return
         }
 
+        SmartAppConnectManager.markManualConnect()
         val targetEngine = (resolution as EngineResolution.Ready).engine
         when (targetEngine) {
             ResolvedEngine.TELEGRAM -> {
@@ -1871,9 +1875,11 @@ fun NuvixApp(
                     LaunchedEffect(Unit) {
                         DnsSettingsManager.init(context)
                         SplitTunnelingManager.init(context)
+                        SmartAppConnectManager.init(context)
                     }
                     val dnsState by DnsSettingsManager.settings.collectAsState()
                     val splitState by SplitTunnelingManager.settings.collectAsState()
+                    val smartState by SmartAppConnectManager.settings.collectAsState()
                     val isAnyVpnConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING
                     val reconnectActiveVpn: () -> Unit = {
                         val activeCfg = configs.find { it.id == selectedId }
@@ -1899,6 +1905,14 @@ fun NuvixApp(
                             onBack = { handleUnifiedBack() },
                             onApplyReconnect = reconnectActiveVpn
                         )
+                        "smart_connect" -> {
+                            val activeCfg = configs.find { it.id == selectedId }
+                            SmartAppConnectScreen(
+                                activeConfigName = activeCfg?.remark,
+                                activeConfigProtocol = activeCfg?.let { EngineRouter.protocolDisplayName(it) },
+                                onBack = { handleUnifiedBack() }
+                            )
+                        }
                         else -> SettingsScreen(
                             engineMode = engineMode,
                             onEngineModeChange = {
@@ -1916,6 +1930,11 @@ fun NuvixApp(
                             onOpenSplitTunneling = {
                                 engineMenuExpanded = false
                                 activeSettingsSubScreen = "split"
+                            },
+                            smartConnectSummary = SmartAppConnectManager.summaryLabel(smartState),
+                            onOpenSmartAppConnect = {
+                                engineMenuExpanded = false
+                                activeSettingsSubScreen = "smart_connect"
                             },
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
@@ -4438,6 +4457,8 @@ fun SettingsScreen(
     onOpenDnsSettings: () -> Unit = {},
     splitSummary: String = "Disabled",
     onOpenSplitTunneling: () -> Unit = {},
+    smartConnectSummary: String = "Disabled",
+    onOpenSmartAppConnect: () -> Unit = {},
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -4645,6 +4666,44 @@ fun SettingsScreen(
                     Text("Split Tunneling", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
                         splitSummary,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Smart App Connect Entry
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenSmartAppConnect() }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.AutoMode,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Smart App Connect", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        smartConnectSummary,
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
