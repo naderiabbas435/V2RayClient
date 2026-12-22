@@ -198,7 +198,7 @@ fun SmartAppConnectScreen(
                         fontSize = 13.sp
                     )
                     Text(
-                        if (hasUsagePermission) "Silent background monitoring active (no notification)."
+                        if (hasUsagePermission) "Ready to detect foreground apps."
                         else "Grant Usage Access so Nuvix can detect when selected apps open.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -384,7 +384,7 @@ fun SmartAppConnectScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Allow Unrestricted Background", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Text(
-                            "Recommended so Android keeps silent Smart App Connect alive in the background.",
+                            "Tap to prevent Android from killing Smart App Connect in the background.",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

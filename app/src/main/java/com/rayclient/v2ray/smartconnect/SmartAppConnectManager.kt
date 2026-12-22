@@ -1,26 +1,26 @@
 package com.rayclient.v2ray.smartconnect
 
 import android.app.AppOpsManager
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.ApplicationInfo
-import android.content.pm.LauncherApps
-import android.content.pm.PackageManager
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
+import android.provider.Settings
+import android.content.pm.ApplicationInfo
+import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import android.os.UserHandle
 import android.os.UserManager
-import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,10 +37,7 @@ data class SmartConnectSettings(
     val disconnectDelaySeconds: Int = 5
 )
 
-/**
- * Represents a selectable app entry across user profiles (main, Dual/Clone, Work Profile).
- * selectionKey is "$userSerial:$packageName" for profile-aware entries.
- */
+
 data class SmartAppEntry(
     val selectionKey: String,
     val packageName: String,
@@ -54,7 +51,6 @@ object SmartAppConnectManager {
     private const val KEY_ENABLED = "smart_enabled"
     private const val KEY_PACKAGES = "smart_packages"
     private const val KEY_DELAY_SEC = "smart_disconnect_delay_sec"
-    const val LEGACY_CHANNEL_ID = "nuvix_smart_connect_channel"
 
     private val _settings = MutableStateFlow(SmartConnectSettings())
     val settings: StateFlow<SmartConnectSettings> = _settings.asStateFlow()
@@ -68,6 +64,10 @@ object SmartAppConnectManager {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    /**
+     * When the user manually disconnects while inside a selected app, Smart App Connect
+     * stays suppressed until the user exits all selected apps and enters one again.
+     */
     @Volatile
     var suppressedUntilExit: Boolean = false
 
@@ -83,7 +83,6 @@ object SmartAppConnectManager {
         if (initialized) return
         synchronized(this) {
             if (initialized) return
-            removeLegacyMonitoringChannel(context)
             val p = prefs(context)
             val pkgs = p.getStringSet(KEY_PACKAGES, emptySet())?.toSet() ?: emptySet()
             _settings.value = SmartConnectSettings(
@@ -95,20 +94,6 @@ object SmartAppConnectManager {
         }
     }
 
-    /**
-     * Deletes the legacy persistent Smart App Connect monitoring notification channel
-     * so no leftover monitoring notification/channel remains. VPN channels are untouched.
-     */
-    fun removeLegacyMonitoringChannel(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
-                val nm = context.getSystemService(NotificationManager::class.java)
-                nm?.cancel(4201)
-                nm?.deleteNotificationChannel(LEGACY_CHANNEL_ID)
-            }
-        }
-    }
-
     fun getSettings(context: Context): SmartConnectSettings {
         init(context)
         return _settings.value
@@ -116,11 +101,10 @@ object SmartAppConnectManager {
 
     fun saveSettings(context: Context, updated: SmartConnectSettings) {
         init(context)
-        val self = context.packageName
         val cleanPkgs = updated.selectedPackages
-            .filter { key ->
-                val pkg = extractPackageName(key)
-                pkg.isNotBlank() && pkg != self
+            .filter {
+                val pkg = extractPackageName(it)
+                pkg.isNotBlank() && pkg != context.packageName
             }
             .toSet()
         val normalized = updated.copy(
@@ -137,7 +121,7 @@ object SmartAppConnectManager {
         if (normalized.enabled) {
             if (hasUsageAccessPermission(context)) {
                 startMonitorService(context)
-                appendLog("Smart App Connect enabled (${normalized.selectedPackages.size} items, delay=${normalized.disconnectDelaySeconds}s)")
+                appendLog("Smart App Connect enabled (${normalized.selectedPackages.size} apps, delay=${normalized.disconnectDelaySeconds}s)")
             } else {
                 appendLog("Waiting for Usage Access permission")
             }
@@ -153,10 +137,6 @@ object SmartAppConnectManager {
         return if (idx >= 0) selectionKey.substring(idx + 1).trim() else selectionKey.trim()
     }
 
-    /**
-     * Checks whether a foreground event packageName matches any selected entry
-     * (supports both legacy "com.pkg" keys and profile-aware "serial:com.pkg" keys).
-     */
     fun matchesSelectedPackage(selectedKeys: Set<String>, eventPackageName: String): Boolean {
         if (selectedKeys.isEmpty() || eventPackageName.isBlank()) return false
         return selectedKeys.any { key ->
@@ -164,16 +144,6 @@ object SmartAppConnectManager {
         }
     }
 
-    fun summaryLabel(settings: SmartConnectSettings): String {
-        if (!settings.enabled) return "Disabled"
-        val count = settings.selectedPackages.size
-        return "Active • $count ${if (count == 1) "app" else "apps"}"
-    }
-
-    /**
-     * Loads apps across ALL accessible user profiles (Main, Dual/Clone, Work Profile)
-     * via LauncherApps so cloned apps appear as separate selectable entries.
-     */
     suspend fun loadSelectableApps(context: Context): List<SmartAppEntry> = withContext(Dispatchers.IO) {
         val self = context.packageName
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
@@ -207,7 +177,6 @@ object SmartAppConnectManager {
             }
         }
 
-        // Fallback: include any user-installed apps in primary profile not returned by LauncherApps
         val pm = context.packageManager
         val installed = runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
         for (info in installed) {
@@ -248,6 +217,12 @@ object SmartAppConnectManager {
         }.getOrNull()
     }
 
+    fun summaryLabel(settings: SmartConnectSettings): String {
+        if (!settings.enabled) return "Disabled"
+        val count = settings.selectedPackages.size
+        return "Active • $count ${if (count == 1) "app" else "apps"}"
+    }
+
     fun markManualConnect() {
         _connectionSource.value = ConnectionSource.MANUAL
         suppressedUntilExit = false
@@ -280,7 +255,8 @@ object SmartAppConnectManager {
     fun appendLog(message: String) {
         val ts = timeFmt.format(Date())
         val line = "[$ts] $message"
-        _logs.value = (_logs.value + line).takeLast(60)
+        val updated = (_logs.value + line).takeLast(60)
+        _logs.value = updated
     }
 
     fun clearLogs() {
@@ -346,24 +322,16 @@ object SmartAppConnectManager {
         }
     }
 
-    /**
-     * Starts SmartAppConnectService as a standard background Service (no startForeground,
-     * so no permanent "Monitoring X selected apps" notification is displayed).
-     */
     fun startMonitorService(context: Context) {
-        removeLegacyMonitoringChannel(context)
         runCatching {
             val intent = Intent(context, SmartAppConnectService::class.java).apply {
                 action = SmartAppConnectService.ACTION_START
             }
-            context.startService(intent)
-        }.onFailure {
-            appendLog("Background service start skipped: ${it.message}")
+            ContextCompat.startForegroundService(context, intent)
         }
     }
 
     fun stopMonitorService(context: Context) {
-        removeLegacyMonitoringChannel(context)
         runCatching {
             val intent = Intent(context, SmartAppConnectService::class.java).apply {
                 action = SmartAppConnectService.ACTION_STOP
