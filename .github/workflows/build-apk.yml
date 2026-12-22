@@ -128,21 +128,111 @@ jobs:
           cp -r libs/* "${GITHUB_WORKSPACE}/app/src/main/jniLibs/"
           ls -R "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
 
-      - name: Fetch vpnLib (ics-openvpn v0.7.69)
+      - name: Fetch and patch vpnLib (ics-openvpn v0.7.69)
         run: |
           rm -rf vpnLib
           git clone --depth 1 https://github.com/hoang-rio/vpnLib.git vpnLib
           python3 - << 'PYEOF'
-          p = "vpnLib/build.gradle"
-          with open(p, "r", encoding="utf-8") as f:
-              txt = f.read()
+          from pathlib import Path
+          import re
+
+          p = Path("vpnLib/build.gradle")
+          txt = p.read_text(encoding="utf-8")
           txt = txt.replace("compileSdk = project.ext.compileSdkVersion", "compileSdk = 37")
           txt = txt.replace("minSdkVersion project.ext.minSdkVersion", "minSdk 26")
           txt = txt.replace("targetSdkVersion project.ext.targetSdkVersion", "targetSdk 35")
-          with open(p, "w", encoding="utf-8") as f:
-              f.write(txt)
-          print("Patched vpnLib/build.gradle:")
-          print(txt)
+          p.write_text(txt, encoding="utf-8")
+          print("Patched vpnLib/build.gradle")
+
+          # Keep OpenVPNService foreground alive with Nuvix's unified notification (ID 1001, ic_stat_nuvix),
+          # and NEVER let ics-openvpn overwrite or post its own "OpenVPN - ..." notification.
+          svc = Path("vpnLib/src/main/java/de/blinkt/openvpn/core/OpenVPNService.java")
+          if svc.exists():
+              s = svc.read_text(encoding="utf-8")
+              orig_brace = s.count("{") - s.count("}")
+
+              class_m = re.search(r'public\s+class\s+OpenVPNService[^{]*\{', s)
+              if class_m:
+                  insert_at = class_m.end()
+                  s = s[:insert_at] + "\n    private volatile boolean nuvixFgStarted = false;\n" + s[insert_at:]
+
+              show_guard = """
+                  if (!nuvixFgStarted) {
+                      nuvixFgStarted = true;
+                      try {
+                          android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                          if (android.os.Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel("nuvix_vpn_status") == null) {
+                              android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                                      "nuvix_vpn_status",
+                                      "Nuvix VPN Status",
+                                      android.app.NotificationManager.IMPORTANCE_LOW
+                              );
+                              ch.setShowBadge(false);
+                              ch.setSound(null, null);
+                              nm.createNotificationChannel(ch);
+                          }
+                          android.app.Notification.Builder nb = (android.os.Build.VERSION.SDK_INT >= 26)
+                                  ? new android.app.Notification.Builder(this, "nuvix_vpn_status")
+                                  : new android.app.Notification.Builder(this);
+                          int iconRes = getResources().getIdentifier("ic_stat_nuvix", "drawable", getPackageName());
+                          nb.setSmallIcon(iconRes != 0 ? iconRes : getApplicationInfo().icon)
+                            .setContentTitle("Nuvix VPN • OPENVPN")
+                            .setContentText("Connecting...")
+                            .setOngoing(true)
+                            .setOnlyAlertOnce(true);
+                          android.app.Notification nuvixNotif = nb.build();
+                          if (android.os.Build.VERSION.SDK_INT >= 34) {
+                              startForeground(1001, nuvixNotif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                          } else {
+                              startForeground(1001, nuvixNotif);
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+                  if (true) return;
+              """
+
+              patched_show = 0
+              for m in list(re.finditer(r'(?:private|public|protected)\s+void\s+showNotification\s*\([^)]*\)\s*\{', s))[::-1]:
+                  s = s[:m.end()] + show_guard + s[m.end():]
+                  patched_show += 1
+
+              out = []
+              i = 0
+              n = len(s)
+              prefix = "mNotificationManager.notify("
+              suppressed = 0
+              while i < n:
+                  idx = s.find(prefix, i)
+                  if idx < 0:
+                      out.append(s[i:])
+                      break
+                  open_p = idx + len(prefix) - 1
+                  depth = 1
+                  j = open_p + 1
+                  while j < n and depth > 0:
+                      if s[j] == '(':
+                          depth += 1
+                      elif s[j] == ')':
+                          depth -= 1
+                      j += 1
+                  if depth == 0:
+                      k = j
+                      while k < n and s[k] in ' \t':
+                          k += 1
+                      if k < n and s[k] == ';':
+                          j = k + 1
+                      out.append(s[i:idx] + "/* Nuvix: ics-openvpn notify suppressed */")
+                      suppressed += 1
+                      i = j
+                  else:
+                      out.append(s[i:idx + len(prefix)])
+                      i = idx + len(prefix)
+              s = "".join(out)
+
+              new_brace = s.count("{") - s.count("}")
+              assert orig_brace == new_brace, f"Brace mismatch: {orig_brace} vs {new_brace}"
+              svc.write_text(s, encoding="utf-8")
+              print(f"Patched OpenVPNService.java: showNotification guarded={patched_show}, notify suppressed={suppressed}")
           PYEOF
 
       - name: Setup Gradle

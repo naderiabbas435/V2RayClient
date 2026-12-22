@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object WireGuardManager {
     private const val TAG = "WireGuardManager"
     private const val NOTIF_CHANNEL_ID = "nuvix_wg_tunnel_channel"
-    private const val VPN_NOTIF_ID = 4101
+    private const val VPN_NOTIF_ID = VpnNotificationManager.NOTIFICATION_ID
     private const val PROXY_NOTIF_ID = 4102
     private const val ACTIVE_TUNNEL_ID = 1
 
@@ -68,6 +68,10 @@ object WireGuardManager {
 
     private var lastTxBytes = 0L
     private var lastRxBytes = 0L
+    private var lastStatsTimeMs = 0L
+    private var lastUidTxBytes = -1L
+    private var lastUidRxBytes = -1L
+    @Volatile private var appContext: Context? = null
     @Volatile private var activeRemark: String = "AmneziaWG"
 
     private val canonicalInterfaceKeys = mapOf(
@@ -224,6 +228,7 @@ object WireGuardManager {
         if (existing != null) return existing
 
         val appCtx = context.applicationContext
+        appContext = appCtx
         val provider = NuvixWgAppProvider(appCtx)
         val monitor = SimpleNetworkMonitor()
         val created = TunnelBackend(scope, provider, monitor)
@@ -253,17 +258,34 @@ object WireGuardManager {
                         _trafficStats.value = TrafficStats()
                         lastTxBytes = 0L
                         lastRxBytes = 0L
+                        lastStatsTimeMs = 0L
+                        lastUidTxBytes = -1L
+                        lastUidRxBytes = -1L
                     }
                     return@collect
                 }
 
+                val nowMs = System.currentTimeMillis()
+                val dtSec = if (lastStatsTimeMs > 0L) ((nowMs - lastStatsTimeMs) / 1000.0).coerceAtLeast(0.5) else 1.0
                 val peers = active.activeConfig?.peers.orEmpty()
                 val tx = peers.sumOf { it.txBytes ?: 0L }
                 val rx = peers.sumOf { it.rxBytes ?: 0L }
-                val txSpd = if (lastTxBytes > 0L && tx >= lastTxBytes) tx - lastTxBytes else 0L
-                val rxSpd = if (lastRxBytes > 0L && rx >= lastRxBytes) rx - lastRxBytes else 0L
+                val peerTxSpd = if (lastStatsTimeMs > 0L && tx >= lastTxBytes) ((tx - lastTxBytes) / dtSec).toLong() else 0L
+                val peerRxSpd = if (lastStatsTimeMs > 0L && rx >= lastRxBytes) ((rx - lastRxBytes) / dtSec).toLong() else 0L
                 lastTxBytes = tx
                 lastRxBytes = rx
+                lastStatsTimeMs = nowMs
+
+                val uid = android.os.Process.myUid()
+                val uidTx = android.net.TrafficStats.getUidTxBytes(uid)
+                val uidRx = android.net.TrafficStats.getUidRxBytes(uid)
+                val uidTxSpd = if (uidTx >= 0L && lastUidTxBytes >= 0L && uidTx >= lastUidTxBytes) ((uidTx - lastUidTxBytes) / dtSec).toLong() else 0L
+                val uidRxSpd = if (uidRx >= 0L && lastUidRxBytes >= 0L && uidRx >= lastUidRxBytes) ((uidRx - lastUidRxBytes) / dtSec).toLong() else 0L
+                if (uidTx >= 0L) lastUidTxBytes = uidTx
+                if (uidRx >= 0L) lastUidRxBytes = uidRx
+
+                val txSpd = if (peerTxSpd > 0L) peerTxSpd else uidTxSpd
+                val rxSpd = if (peerRxSpd > 0L) peerRxSpd else uidRxSpd
 
                 when (active.transportState) {
                     is Tunnel.State.Starting -> {
@@ -309,6 +331,9 @@ object WireGuardManager {
                         _trafficStats.value = TrafficStats()
                         lastTxBytes = 0L
                         lastRxBytes = 0L
+                        lastStatsTimeMs = 0L
+                        lastUidTxBytes = -1L
+                        lastUidRxBytes = -1L
                     }
                 }
             }
@@ -319,20 +344,60 @@ object WireGuardManager {
         statsTickJob?.cancel()
         statsTickJob = scope.launch {
             var tick = 0
+            var prevTickMs = System.currentTimeMillis()
+            var prevUidTx = android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid())
+            var prevUidRx = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
             while (isActive && (_vpnState.value == VpnState.CONNECTED || _vpnState.value == VpnState.CONNECTING)) {
+                delay(1000)
+                val nowMs = System.currentTimeMillis()
+                val dtSec = ((nowMs - prevTickMs) / 1000.0).coerceAtLeast(0.5)
+                prevTickMs = nowMs
+
+                val active = b.status.value.activeTunnels[ACTIVE_TUNNEL_ID]
+                val peers = active?.activeConfig?.peers.orEmpty()
+                val tx = peers.sumOf { it.txBytes ?: 0L }
+                val rx = peers.sumOf { it.rxBytes ?: 0L }
+
+                val uid = android.os.Process.myUid()
+                val curUidTx = android.net.TrafficStats.getUidTxBytes(uid)
+                val curUidRx = android.net.TrafficStats.getUidRxBytes(uid)
+                val uidTxSpd = if (curUidTx >= 0L && prevUidTx >= 0L && curUidTx >= prevUidTx) ((curUidTx - prevUidTx) / dtSec).toLong() else 0L
+                val uidRxSpd = if (curUidRx >= 0L && prevUidRx >= 0L && curUidRx >= prevUidRx) ((curUidRx - prevUidRx) / dtSec).toLong() else 0L
+                if (curUidTx >= 0L) prevUidTx = curUidTx
+                if (curUidRx >= 0L) prevUidRx = curUidRx
+
+                if (_vpnState.value == VpnState.CONNECTED) {
+                    val current = _trafficStats.value
+                    val liveTxSpd = if (uidTxSpd > 0L) uidTxSpd else current.txSpeedBps
+                    val liveRxSpd = if (uidRxSpd > 0L) uidRxSpd else current.rxSpeedBps
+                    val liveTxTotal = if (tx > 0L) tx else (current.txBytes + uidTxSpd)
+                    val liveRxTotal = if (rx > 0L) rx else (current.rxBytes + uidRxSpd)
+                    val updated = TrafficStats(
+                        txBytes = liveTxTotal,
+                        rxBytes = liveRxTotal,
+                        txSpeedBps = liveTxSpd,
+                        rxSpeedBps = liveRxSpd
+                    )
+                    _trafficStats.value = updated
+                    appContext?.let { ctx ->
+                        VpnNotificationManager.notify(
+                            context = ctx,
+                            serverName = activeRemark.ifBlank { "AmneziaWG" },
+                            protocol = "AMNEZIAWG",
+                            status = "Connected",
+                            stats = updated
+                        )
+                    }
+                }
+
                 if (tick % 5 == 0) {
-                    val active = b.status.value.activeTunnels[ACTIVE_TUNNEL_ID]
-                    val peers = active?.activeConfig?.peers.orEmpty()
-                    val tx = peers.sumOf { it.txBytes ?: 0L }
-                    val rx = peers.sumOf { it.rxBytes ?: 0L }
-                    if (rx == 0L) {
+                    if (rx == 0L && uidRxSpd == 0L) {
                         appendLog("t=${tick}s: state=${active?.transportState ?: "none"} TX=${tx}B RX=${rx}B")
                     } else if (tick <= 15) {
                         appendLog("t=${tick}s: HEALTHY TX=${tx}B RX=${rx}B")
                     }
                 }
                 tick++
-                delay(1000)
             }
         }
     }
