@@ -137,6 +137,16 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.rayclient.v2ray.vpn.ConnectionQuality
 import com.rayclient.v2ray.vpn.EngineResolution
+import com.rayclient.v2ray.dns.DnsSettingsManager
+import com.rayclient.v2ray.dns.DnsSettingsScreen
+import com.rayclient.v2ray.splittunnel.SplitTunnelingManager
+import com.rayclient.v2ray.splittunnel.SplitTunnelingScreen
+import androidx.compose.material.icons.rounded.CallSplit
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.rotate
 import com.rayclient.v2ray.vpn.EngineRouter
 import com.rayclient.v2ray.vpn.ResolvedEngine
 import android.graphics.Bitmap
@@ -591,7 +601,7 @@ fun NuvixApp(
         WireGuardManager.clearError()
     }
 
-    fun stopOtherEnginesExcept(keep: ResolvedEngine) {
+    fun stopOtherEnginesExcept(keep: ResolvedEngine?) {
         if (keep != ResolvedEngine.WIREGUARD) {
             if (wgState == VpnState.CONNECTED || wgState == VpnState.CONNECTING) {
                 runCatching { WireGuardManager.stop(context) }
@@ -1812,20 +1822,59 @@ fun NuvixApp(
                     activeConfig = activeConfig,
                     customCategories = customCategories
                 )
-                NavTab.SETTINGS -> SettingsScreen(
-                    engineMode = engineMode,
-                    onEngineModeChange = {
-                        engineMode = it
-                        repo.setEngineMode(it)
-                    },
-                    themeMode = themeMode,
-                    onThemeModeChange = onThemeModeChange,
-                    dynamicColor = dynamicColor,
-                    onDynamicColorChange = onDynamicColorChange,
-                    accentPreset = accentPreset,
-                    onAccentChange = onAccentChange,
-                    onOpenSubs = { showSubDialog = true }
-                )
+                NavTab.SETTINGS -> {
+                    var activeSettingsSubScreen by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(Unit) {
+                        DnsSettingsManager.init(context)
+                        SplitTunnelingManager.init(context)
+                    }
+                    val dnsState by DnsSettingsManager.settings.collectAsState()
+                    val splitState by SplitTunnelingManager.settings.collectAsState()
+                    val isAnyVpnConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING
+                    val reconnectActiveVpn: () -> Unit = {
+                        val activeCfg = configs.find { it.id == selectedId }
+                        if (activeCfg != null) {
+                            scope.launch {
+                                stopOtherEnginesExcept(null)
+                                kotlinx.coroutines.delay(450)
+                                startSelectedEngine(activeCfg)
+                            }
+                        }
+                    }
+
+                    when (activeSettingsSubScreen) {
+                        "dns" -> DnsSettingsScreen(
+                            engineMode = engineMode,
+                            isVpnConnected = isAnyVpnConnected,
+                            onBack = { activeSettingsSubScreen = null },
+                            onApplyReconnect = reconnectActiveVpn
+                        )
+                        "split" -> SplitTunnelingScreen(
+                            engineMode = engineMode,
+                            isVpnConnected = isAnyVpnConnected,
+                            onBack = { activeSettingsSubScreen = null },
+                            onApplyReconnect = reconnectActiveVpn
+                        )
+                        else -> SettingsScreen(
+                            engineMode = engineMode,
+                            onEngineModeChange = {
+                                engineMode = it
+                                repo.setEngineMode(it)
+                            },
+                            dnsSummary = DnsSettingsManager.summaryLabel(dnsState),
+                            onOpenDnsSettings = { activeSettingsSubScreen = "dns" },
+                            splitSummary = SplitTunnelingManager.summaryLabel(splitState),
+                            onOpenSplitTunneling = { activeSettingsSubScreen = "split" },
+                            themeMode = themeMode,
+                            onThemeModeChange = onThemeModeChange,
+                            dynamicColor = dynamicColor,
+                            onDynamicColorChange = onDynamicColorChange,
+                            accentPreset = accentPreset,
+                            onAccentChange = onAccentChange,
+                            onOpenSubs = { showSubDialog = true }
+                        )
+                    }
+                }
             }
         }
     }
@@ -4331,6 +4380,10 @@ fun StatRow(label: String, value: String) {
 fun SettingsScreen(
     engineMode: EngineMode,
     onEngineModeChange: (EngineMode) -> Unit,
+    dnsSummary: String = "System DNS",
+    onOpenDnsSettings: () -> Unit = {},
+    splitSummary: String = "Disabled",
+    onOpenSplitTunneling: () -> Unit = {},
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -4348,44 +4401,208 @@ fun SettingsScreen(
     ) {
         Text("Appearance & Settings", fontWeight = FontWeight.Bold, fontSize = 20.sp)
 
+        var engineMenuExpanded by remember { mutableStateOf(false) }
+        val arrowRotation by animateFloatAsState(
+            targetValue = if (engineMenuExpanded) 180f else 0f,
+            label = "engine_arrow"
+        )
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("Protocol Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    engineMode.subtitle,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EngineMode.entries.chunked(2).forEach { rowModes ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowModes.forEach { mode ->
-                                FilterChip(
-                                    selected = engineMode == mode,
-                                    onClick = { onEngineModeChange(mode) },
-                                    label = {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { engineMenuExpanded = !engineMenuExpanded }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.Memory,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Protocol Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            engineMode.subtitle,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                    ) {
+                        Text(
+                            engineMode.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (engineMenuExpanded) "Collapse" else "Expand",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(arrowRotation)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = engineMenuExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EngineMode.entries.forEach { mode ->
+                            val isSelected = engineMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onEngineModeChange(mode)
+                                        engineMenuExpanded = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             mode.label,
-                                            maxLines = 1,
-                                            softWrap = false
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 14.sp,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
                                         )
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                        Text(
+                                            mode.subtitle,
+                                            fontSize = 11.sp,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        // DNS Settings Entry
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenDnsSettings() }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.Dns,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("DNS Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        dnsSummary,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Split Tunneling Entry
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenSplitTunneling() }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.CallSplit,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Split Tunneling", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        splitSummary,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

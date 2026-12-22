@@ -3,6 +3,10 @@ package com.rayclient.v2ray.vpn
 import android.content.Context
 import android.content.Intent
 import com.rayclient.v2ray.MainActivity
+import com.rayclient.v2ray.dns.DnsMode
+import com.rayclient.v2ray.dns.DnsSettingsManager
+import com.rayclient.v2ray.splittunnel.SplitMode
+import com.rayclient.v2ray.splittunnel.SplitTunnelingManager
 import de.blinkt.openvpn.VpnProfile
 import de.blinkt.openvpn.core.ConfigParser
 import de.blinkt.openvpn.core.ConnectionStatus
@@ -448,6 +452,33 @@ object OpenVpnManager {
                 effectiveVp.mCustomConfigOptions = (existingCustom.trim() + "\n" + extraOpts.joinToString("\n")).trim()
                 effectiveVp.mUseCustomConfig = true
                 appendLog("Tuning: ${extraOpts.joinToString(", ")}")
+            }
+
+            // Apply Custom DNS (OpenVPN supports IPv4/IPv6 DNS overrides only)
+            val dnsCfg = DnsSettingsManager.getSettings(context)
+            if (dnsCfg.enabled && dnsCfg.mode == DnsMode.CUSTOM && DnsSettingsManager.validate(dnsCfg) == null) {
+                effectiveVp.mOverrideDNS = true
+                effectiveVp.mDNS1 = dnsCfg.primary.trim()
+                effectiveVp.mDNS2 = dnsCfg.secondary.trim()
+                appendLog("DNS override: ${effectiveVp.mDNS1}${if (effectiveVp.mDNS2.isNotBlank()) ", ${effectiveVp.mDNS2}" else ""}")
+            }
+
+            // Apply Split Tunneling via OpenVPN VpnProfile fields
+            val splitCfg = SplitTunnelingManager.getSettings(context)
+            if (splitCfg.enabled) {
+                val validPkgs = SplitTunnelingManager.getValidInstalledPackages(context, splitCfg.selectedPackages)
+                effectiveVp.mAllowedAppsVpn = HashSet(validPkgs)
+                when (splitCfg.mode) {
+                    SplitMode.INCLUDE -> {
+                        effectiveVp.mAllowedAppsVpnAreDisallowed = false
+                        effectiveVp.mAllowAppVpnBypass = false
+                    }
+                    SplitMode.EXCLUDE -> {
+                        effectiveVp.mAllowedAppsVpnAreDisallowed = true
+                        effectiveVp.mAllowAppVpnBypass = false
+                    }
+                }
+                appendLog("Split Tunneling: ${splitCfg.mode.name} (${validPkgs.size} apps)")
             }
 
             appendLog("Launching OpenVPN (ics-openvpn v0.7.69)...")

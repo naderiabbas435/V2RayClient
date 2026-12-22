@@ -9,7 +9,9 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.rayclient.v2ray.MainActivity
+import com.rayclient.v2ray.dns.DnsSettingsManager
 import com.rayclient.v2ray.parser.V2RayConfigParser
+import com.rayclient.v2ray.splittunnel.SplitTunnelingManager
 import com.rayclient.v2ray.widget.NuvixWidgetProvider
 import hev.htproxy.TProxyService
 import kotlinx.coroutines.CoroutineScope
@@ -96,8 +98,15 @@ class V2RayVpnService : VpnService() {
             NuvixWidgetProvider.updateAllWidgets(this)
         NuvixTileService.requestTileUpdate(this)
 
+            val dnsSettings = DnsSettingsManager.getSettings(this)
+            val effectivePayload = if (engine == "singbox") {
+                DnsSettingsManager.injectIntoSingBoxJson(configPayload, dnsSettings)
+            } else {
+                DnsSettingsManager.injectIntoXrayJson(configPayload, dnsSettings)
+            }
+
             if (engine == "singbox") {
-                SingBoxManager.startProcess(this, configPayload, V2RayConfigParser.SOCKS_PORT)
+                SingBoxManager.startProcess(this, effectivePayload, V2RayConfigParser.SOCKS_PORT)
             } else {
                 Libv2ray.initCoreEnv(filesDir.absolutePath, "")
                 val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
@@ -111,7 +120,7 @@ class V2RayVpnService : VpnService() {
                     }
                 })
                 coreController = controller
-                controller.startLoop(configPayload, 0)
+                controller.startLoop(effectivePayload, 0)
             }
 
             val builder = Builder()
@@ -119,17 +128,17 @@ class V2RayVpnService : VpnService() {
                 .setMtu(VPN_MTU)
                 .addAddress("10.0.0.2", 30)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer("1.1.1.1")
-                .addDnsServer("8.8.8.8")
+
+            val builderDns = DnsSettingsManager.resolveBuilderDnsServers(dnsSettings)
+            builderDns.forEach { server ->
+                runCatching { builder.addDnsServer(server) }
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
             }
 
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (_: Exception) {
-            }
+            SplitTunnelingManager.applyToVpnBuilder(this, builder, packageName)
 
             val pfd = builder.establish() ?: throw IllegalStateException("Failed to establish TUN interface")
             tunInterface = pfd

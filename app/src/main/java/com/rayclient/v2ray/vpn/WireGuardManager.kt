@@ -10,7 +10,11 @@ import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.rayclient.v2ray.MainActivity
+import com.rayclient.v2ray.dns.DnsMode
+import com.rayclient.v2ray.dns.DnsSettingsManager
 import com.rayclient.v2ray.model.V2RayConfig
+import com.rayclient.v2ray.splittunnel.SplitMode
+import com.rayclient.v2ray.splittunnel.SplitTunnelingManager
 import com.wgtunnel.backend.AndroidApplicationProvider
 import com.wgtunnel.backend.Backend
 import com.wgtunnel.backend.BackendRuntime
@@ -610,6 +614,38 @@ object WireGuardManager {
         }
 
         if (!hasMtu) interfaceMap["MTU"] = "1280"
+
+        val ctxForRules = appContext
+        if (ctxForRules != null) {
+            val dnsCfg = DnsSettingsManager.getSettings(ctxForRules)
+            if (dnsCfg.enabled && dnsCfg.mode == DnsMode.CUSTOM && DnsSettingsManager.validate(dnsCfg) == null) {
+                val dnsList = buildList {
+                    add(dnsCfg.primary.trim())
+                    if (dnsCfg.secondary.isNotBlank()) add(dnsCfg.secondary.trim())
+                }
+                interfaceMap["DNS"] = dnsList.joinToString(", ")
+                hasDns = true
+            }
+            val splitCfg = SplitTunnelingManager.getSettings(ctxForRules)
+            if (splitCfg.enabled) {
+                val validPkgs = SplitTunnelingManager.getValidInstalledPackages(ctxForRules, splitCfg.selectedPackages)
+                interfaceMap.remove("IncludedApplications")
+                interfaceMap.remove("ExcludedApplications")
+                when (splitCfg.mode) {
+                    SplitMode.INCLUDE -> {
+                        if (validPkgs.isNotEmpty()) {
+                            interfaceMap["IncludedApplications"] = validPkgs.joinToString(", ")
+                        } else {
+                            interfaceMap["ExcludedApplications"] = ctxForRules.packageName
+                        }
+                    }
+                    SplitMode.EXCLUDE -> {
+                        val excl = (validPkgs + ctxForRules.packageName).distinct()
+                        interfaceMap["ExcludedApplications"] = excl.joinToString(", ")
+                    }
+                }
+            }
+        }
 
         val finalLines = mutableListOf<String>()
         finalLines.add("[Interface]")
