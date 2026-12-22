@@ -137,6 +137,30 @@ object SmartAppConnectManager {
         return if (idx >= 0) selectionKey.substring(idx + 1).trim() else selectionKey.trim()
     }
 
+    fun getPrimaryUserSerial(context: Context): Long {
+        val um = context.getSystemService(Context.USER_SERVICE) as? UserManager ?: return 0L
+        return runCatching { um.getSerialNumberForUser(Process.myUserHandle()) }.getOrDefault(0L)
+    }
+
+    fun isPrimarySelected(selectedKeys: Set<String>, pkg: String, primarySerial: Long): Boolean {
+        if (selectedKeys.isEmpty() || pkg.isBlank()) return false
+        return selectedKeys.contains(pkg) || selectedKeys.contains("$primarySerial:$pkg")
+    }
+
+    fun isCloneSelected(selectedKeys: Set<String>, pkg: String, primarySerial: Long): Boolean {
+        if (selectedKeys.isEmpty() || pkg.isBlank()) return false
+        return selectedKeys.any { key ->
+            val idx = key.indexOf(':')
+            if (idx > 0) {
+                val serial = key.substring(0, idx).toLongOrNull()
+                val kPkg = key.substring(idx + 1).trim()
+                serial != null && serial != primarySerial && kPkg == pkg
+            } else {
+                false
+            }
+        }
+    }
+
     fun matchesSelectedPackage(selectedKeys: Set<String>, eventPackageName: String): Boolean {
         if (selectedKeys.isEmpty() || eventPackageName.isBlank()) return false
         return selectedKeys.any { key ->

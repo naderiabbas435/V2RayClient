@@ -163,7 +163,7 @@ class SmartAppConnectService : Service() {
                 if (fg != null && fg != packageName && fg !in ignoredPackages) {
                     if (fg != lastForegroundPkg) {
                         lastForegroundPkg = fg
-                        handleForegroundChange(fg, cfg)
+                        handleForegroundChange(fg, cfg, fromUsageStats = true)
                     }
                 }
                 delay(1500L)
@@ -194,8 +194,19 @@ class SmartAppConnectService : Service() {
         return latestPkg
     }
 
-    private fun handleForegroundChange(fgPackage: String, cfg: SmartConnectSettings) {
-        val isTarget = SmartAppConnectManager.matchesSelectedPackage(cfg.selectedPackages, fgPackage)
+    private fun handleForegroundChange(
+        fgPackage: String,
+        cfg: SmartConnectSettings,
+        fromUsageStats: Boolean = true,
+        forcedMatch: Boolean? = null
+    ) {
+        val primarySerial = SmartAppConnectManager.getPrimaryUserSerial(this)
+        val isTarget = forcedMatch ?: if (fromUsageStats) {
+            // UsageStatsManager reports User 0 (Main) ONLY — never match a Clone-only selection!
+            SmartAppConnectManager.isPrimarySelected(cfg.selectedPackages, fgPackage, primarySerial)
+        } else {
+            SmartAppConnectManager.matchesSelectedPackage(cfg.selectedPackages, fgPackage)
+        }
         if (isTarget) {
             // Cancel any pending disconnect if user switched between selected apps or returned quickly
             pendingDisconnectJob?.cancel()
@@ -371,10 +382,57 @@ class SmartAppConnectService : Service() {
         if (fg.isBlank() || fg == packageName || fg in ignoredPackages) return
         val cfg = SmartAppConnectManager.getSettings(this)
         if (!cfg.enabled) return
-        if (fg != lastForegroundPkg) {
-            lastForegroundPkg = fg
-            handleForegroundChange(fg, cfg)
+
+        val primarySerial = SmartAppConnectManager.getPrimaryUserSerial(this)
+        val mainSelected = SmartAppConnectManager.isPrimarySelected(cfg.selectedPackages, fg, primarySerial)
+        val cloneSelected = SmartAppConnectManager.isCloneSelected(cfg.selectedPackages, fg, primarySerial)
+
+        // If BOTH or NEITHER profile is selected for this package, handle immediately with zero delay
+        if (mainSelected == cloneSelected) {
+            val resolvedKey = if (mainSelected) "both:$fg" else "none:$fg"
+            if (resolvedKey != lastForegroundPkg) {
+                lastForegroundPkg = resolvedKey
+                handleForegroundChange(fg, cfg, fromUsageStats = false, forcedMatch = mainSelected)
+            }
+            return
         }
+
+        // Only ONE of Main or Clone is selected! Disambiguate using User 0 UsageStatsManager:
+        // UsageStatsManager on MIUI/Samsung Dual Apps ONLY sees User 0 (Main), never User 999 (Clone).
+        scope.launch {
+            delay(200L)
+            val seenInUser0 = hasRecentUser0Resume(fg, windowMs = 1800L)
+            val isTarget = when {
+                mainSelected && !cloneSelected -> seenInUser0
+                cloneSelected && !mainSelected -> !seenInUser0
+                else -> false
+            }
+            val tag = if (seenInUser0) "u0:$fg" else "clone:$fg"
+            if (tag != lastForegroundPkg) {
+                lastForegroundPkg = tag
+                handleForegroundChange(fg, cfg, fromUsageStats = false, forcedMatch = isTarget)
+            }
+        }
+    }
+
+    private fun hasRecentUser0Resume(pkg: String, windowMs: Long): Boolean {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return false
+        val now = System.currentTimeMillis()
+        val events = runCatching { usm.queryEvents(now - windowMs, now) }.getOrNull() ?: return false
+        val event = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val isFg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
+            } else {
+                @Suppress("DEPRECATION")
+                event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+            }
+            if (isFg && event.packageName == pkg) {
+                return true
+            }
+        }
+        return false
     }
 
     companion object {
