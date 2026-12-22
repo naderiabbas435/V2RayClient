@@ -90,7 +90,6 @@ fun SplitTunnelingScreen(
         isLoadingApps = true
         val loaded = SplitTunnelingManager.loadInstalledApps(context)
         apps = loaded
-        // Prune uninstalled packages from active selection display safely
         val installedSet = loaded.map { it.packageName }.toSet()
         selectedPackages = selectedPackages.intersect(installedSet)
         isLoadingApps = false
@@ -126,7 +125,6 @@ fun SplitTunnelingScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -146,7 +144,6 @@ fun SplitTunnelingScreen(
             }
         }
 
-        // Unsupported engine warning
         if (!support.supported) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -173,7 +170,6 @@ fun SplitTunnelingScreen(
             }
         }
 
-        // Master Switch Card
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -207,7 +203,6 @@ fun SplitTunnelingScreen(
             }
         }
 
-        // Mode Selection (Include / Exclude)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -264,7 +259,6 @@ fun SplitTunnelingScreen(
             }
         }
 
-        // Search + Bulk Actions
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -313,7 +307,6 @@ fun SplitTunnelingScreen(
             }
         }
 
-        // App List
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (isLoadingApps) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -343,7 +336,6 @@ fun SplitTunnelingScreen(
             }
         }
 
-        // Bottom Action Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)

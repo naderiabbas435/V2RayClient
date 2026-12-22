@@ -237,7 +237,6 @@ object DnsSettingsManager {
         p.edit().putString(KEY_CUSTOM_PRESETS, arr.toString()).apply()
     }
 
-    // Strict, offline-safe validation helpers
     private val ipv4Regex = Regex(
         "^((25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(25[0-5]|2[0-4]\\d|[01]?\\d\\d?)$"
     )
@@ -344,11 +343,6 @@ object DnsSettingsManager {
         }
     }
 
-    /**
-     * DNS IP addresses to register on Android's VpnService.Builder.
-     * Returns an empty list for System DNS (no override).
-     * For DoH/DoT, returns safe bootstrap IPs so initial tunnel queries resolve without looping.
-     */
     fun resolveBuilderDnsServers(settings: DnsSettings): List<String> {
         if (!settings.enabled || settings.mode == DnsMode.SYSTEM) return emptyList()
         return when (settings.mode) {
@@ -361,9 +355,6 @@ object DnsSettingsManager {
         }
     }
 
-    /**
-     * Injects custom DNS / DoH / DoT directly into an Xray JSON config payload.
-     */
     fun injectIntoXrayJson(rawJson: String, settings: DnsSettings): String {
         if (!settings.enabled || settings.mode == DnsMode.SYSTEM) return rawJson
         if (validate(settings) != null) return rawJson
@@ -376,9 +367,7 @@ object DnsSettingsManager {
                     servers.put(settings.primary.trim())
                     if (settings.secondary.isNotBlank()) servers.put(settings.secondary.trim())
                 }
-                DnsMode.DOH -> {
-                    servers.put(settings.dohUrl.trim())
-                }
+                DnsMode.DOH -> servers.put(settings.dohUrl.trim())
                 DnsMode.DOT -> {
                     val host = settings.dotHost.trim()
                     val formatted = if (settings.dotPort == 853) "tls://$host" else "tls://$host:${settings.dotPort}"
@@ -393,9 +382,6 @@ object DnsSettingsManager {
         }.getOrDefault(rawJson)
     }
 
-    /**
-     * Injects custom DNS / DoH / DoT directly into a sing-box JSON config payload.
-     */
     fun injectIntoSingBoxJson(rawJson: String, settings: DnsSettings): String {
         if (!settings.enabled || settings.mode == DnsMode.SYSTEM) return rawJson
         if (validate(settings) != null) return rawJson

@@ -122,7 +122,6 @@ fun DnsSettingsScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -151,7 +150,6 @@ fun DnsSettingsScreen(
             }
         }
 
-        // Engine compatibility banner
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = if (supportStatus.supported) {
@@ -184,7 +182,6 @@ fun DnsSettingsScreen(
             }
         }
 
-        // Master Enable Switch
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -237,7 +234,6 @@ fun DnsSettingsScreen(
             exit = shrinkVertically() + fadeOut()
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                // DNS Mode selector
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -316,7 +312,6 @@ fun DnsSettingsScreen(
                     }
                 }
 
-                // Active mode inputs
                 if (mode != DnsMode.SYSTEM) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
@@ -394,7 +389,6 @@ fun DnsSettingsScreen(
                     }
                 }
 
-                // Saved DNS Presets
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -495,7 +489,6 @@ fun DnsSettingsScreen(
             }
         }
 
-        // Apply / Save Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)

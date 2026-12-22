@@ -123,10 +123,6 @@ object SplitTunnelingManager {
         return "$modeTag • $count ${if (count == 1) "app" else "apps"}"
     }
 
-    /**
-     * Filters stored packages against currently installed packages so uninstalled apps
-     * never throw NameNotFoundException or leak stale entries into VpnService.Builder.
-     */
     fun getValidInstalledPackages(context: Context, packages: Set<String>): Set<String> {
         if (packages.isEmpty()) return emptySet()
         val pm = context.packageManager
@@ -139,9 +135,6 @@ object SplitTunnelingManager {
         }.toSet()
     }
 
-    /**
-     * Loads installed apps off the main thread, sorted alphabetically by display label.
-     */
     suspend fun loadInstalledApps(context: Context): List<AppEntry> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
         val self = context.packageName
@@ -152,7 +145,6 @@ object SplitTunnelingManager {
         apps.asSequence()
             .filter { it.packageName != self }
             .filter { info ->
-                // Keep all user-installed apps and system apps that have a launcher icon
                 val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 !isSystem || pm.getLaunchIntentForPackage(info.packageName) != null
             }
@@ -177,10 +169,6 @@ object SplitTunnelingManager {
         }.getOrNull()
     }
 
-    /**
-     * Applies Split Tunneling strictly to Android's VpnService.Builder.
-     * Android forbids combining addAllowedApplication and addDisallowedApplication on one Builder.
-     */
     fun applyToVpnBuilder(
         context: Context,
         builder: VpnService.Builder,
@@ -197,7 +185,6 @@ object SplitTunnelingManager {
         when (current.mode) {
             SplitMode.INCLUDE -> {
                 if (validPkgs.isEmpty()) {
-                    // Nothing selected in Include mode: avoid breaking tunnel loop by disallowing self
                     runCatching { builder.addDisallowedApplication(selfPackageName) }
                 } else {
                     validPkgs.forEach { pkg ->
