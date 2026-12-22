@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -322,6 +323,9 @@ fun NuvixApp(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var currentTab by remember { mutableStateOf(NavTab.HOME) }
+    var activeSettingsSubScreen by remember { mutableStateOf<String?>(null) }
+    var engineMenuExpanded by remember { mutableStateOf(false) }
+    var lastBackPressTimeMs by remember { mutableStateOf(0L) }
     var showLeakDetailsScreen by remember { mutableStateOf(false) }
 
     var configs by remember { mutableStateOf(repo.loadConfigs()) }
@@ -1298,6 +1302,45 @@ fun NuvixApp(
         }
     }
 
+    // Unified 4-tier Back Navigation handler (supports hardware Back & Android Back Gesture)
+    val handleUnifiedBack: () -> Unit = {
+        when {
+            // Priority 1: Dismiss open in-screen modes / expandable panels
+            currentTab == NavTab.SERVERS && isMultiSelectMode -> {
+                isMultiSelectMode = false
+                multiSelectIds = emptySet()
+            }
+            currentTab == NavTab.SETTINGS && activeSettingsSubScreen == null && engineMenuExpanded -> {
+                engineMenuExpanded = false
+            }
+            // Priority 2: Pop active internal subscreen back to its parent
+            editingConfig != null -> {
+                editingConfig = null
+            }
+            currentTab == NavTab.SETTINGS && activeSettingsSubScreen != null -> {
+                activeSettingsSubScreen = null
+            }
+            // Priority 3: Return from any non-Home tab to Home
+            currentTab != NavTab.HOME -> {
+                currentTab = NavTab.HOME
+            }
+            // Priority 4: Double-back within 2s on Home to exit UI (keeps VPN service alive)
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressTimeMs < 2000L) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressTimeMs = now
+                    Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = true) {
+        handleUnifiedBack()
+    }
+
     if (editingConfig != null) {
         val target = editingConfig!!
         ConfigEditorScreen(
@@ -1312,7 +1355,7 @@ fun NuvixApp(
                     startSelectedEngine(updatedCfg)
                 }
             },
-            onBack = { editingConfig = null }
+            onBack = { handleUnifiedBack() }
         )
         return
     }
@@ -1825,7 +1868,6 @@ fun NuvixApp(
                     customCategories = customCategories
                 )
                 NavTab.SETTINGS -> {
-                    var activeSettingsSubScreen by remember { mutableStateOf<String?>(null) }
                     LaunchedEffect(Unit) {
                         DnsSettingsManager.init(context)
                         SplitTunnelingManager.init(context)
@@ -1848,13 +1890,13 @@ fun NuvixApp(
                         "dns" -> DnsSettingsScreen(
                             engineMode = engineMode,
                             isVpnConnected = isAnyVpnConnected,
-                            onBack = { activeSettingsSubScreen = null },
+                            onBack = { handleUnifiedBack() },
                             onApplyReconnect = reconnectActiveVpn
                         )
                         "split" -> SplitTunnelingScreen(
                             engineMode = engineMode,
                             isVpnConnected = isAnyVpnConnected,
-                            onBack = { activeSettingsSubScreen = null },
+                            onBack = { handleUnifiedBack() },
                             onApplyReconnect = reconnectActiveVpn
                         )
                         else -> SettingsScreen(
@@ -1863,10 +1905,18 @@ fun NuvixApp(
                                 engineMode = it
                                 repo.setEngineMode(it)
                             },
+                            engineMenuExpanded = engineMenuExpanded,
+                            onEngineMenuExpandedChange = { engineMenuExpanded = it },
                             dnsSummary = DnsSettingsManager.summaryLabel(dnsState),
-                            onOpenDnsSettings = { activeSettingsSubScreen = "dns" },
+                            onOpenDnsSettings = {
+                                engineMenuExpanded = false
+                                activeSettingsSubScreen = "dns"
+                            },
                             splitSummary = SplitTunnelingManager.summaryLabel(splitState),
-                            onOpenSplitTunneling = { activeSettingsSubScreen = "split" },
+                            onOpenSplitTunneling = {
+                                engineMenuExpanded = false
+                                activeSettingsSubScreen = "split"
+                            },
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
                             dynamicColor = dynamicColor,
@@ -4382,6 +4432,8 @@ fun StatRow(label: String, value: String) {
 fun SettingsScreen(
     engineMode: EngineMode,
     onEngineModeChange: (EngineMode) -> Unit,
+    engineMenuExpanded: Boolean = false,
+    onEngineMenuExpandedChange: (Boolean) -> Unit = {},
     dnsSummary: String = "System DNS",
     onOpenDnsSettings: () -> Unit = {},
     splitSummary: String = "Disabled",
@@ -4403,7 +4455,6 @@ fun SettingsScreen(
     ) {
         Text("Appearance & Settings", fontWeight = FontWeight.Bold, fontSize = 20.sp)
 
-        var engineMenuExpanded by remember { mutableStateOf(false) }
         val arrowRotation by animateFloatAsState(
             targetValue = if (engineMenuExpanded) 180f else 0f,
             label = "engine_arrow"
@@ -4418,7 +4469,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { engineMenuExpanded = !engineMenuExpanded }
+                        .clickable { onEngineMenuExpandedChange(!engineMenuExpanded) }
                         .padding(horizontal = 18.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -4486,7 +4537,7 @@ fun SettingsScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         onEngineModeChange(mode)
-                                        engineMenuExpanded = false
+                                        onEngineMenuExpandedChange(false)
                                     }
                             ) {
                                 Row(
