@@ -626,7 +626,7 @@ object MonitorRepository {
             nm.createNotificationChannel(ch)
         }
         val notification = NotificationCompat.Builder(ctx, ALERT_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_vpn_key)
+            .setSmallIcon(R.drawable.ic_stat_nuvix)
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)

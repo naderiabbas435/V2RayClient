@@ -506,13 +506,14 @@ fun NuvixApp(
 
     // Monitor telemetry initialization, session tracking & lightweight sampling
     val monitorConfig by MonitorRepository.config.collectAsState()
+    val monitorActiveConfig = configs.find { it.id == selectedId }
     val monitorActiveEngineLabel = when {
         isWgActive -> "WireGuard / AmneziaWG"
         isOvpnActive -> "OpenVPN"
         else -> when (engineMode) {
             EngineMode.SINGBOX -> "sing-box"
             EngineMode.XRAY -> "Xray"
-            else -> activeConfig?.let { EngineRouter.protocolDisplayName(it) } ?: "Auto"
+            else -> monitorActiveConfig?.let { EngineRouter.protocolDisplayName(it) } ?: "Auto"
         }
     }
     LaunchedEffect(Unit) {
@@ -521,7 +522,7 @@ fun NuvixApp(
     LaunchedEffect(vpnState, selectedId, isWgActive, isOvpnActive) {
         MonitorRepository.onVpnStateChanged(
             connected = vpnState == VpnState.CONNECTED,
-            configName = activeConfig?.remark ?: "Unnamed Config",
+            configName = monitorActiveConfig?.remark ?: "Unnamed Config",
             engineName = monitorActiveEngineLabel,
             rxBytes = trafficStats.rxBytes,
             txBytes = trafficStats.txBytes,
