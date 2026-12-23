@@ -51,6 +51,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -394,15 +395,18 @@ fun SmartAppConnectScreen(
                     )
                 } else {
                     selectedEntries.forEach { app ->
-                        SelectedAppRow(
-                            app = app,
-                            onRemove = {
-                                SmartAppConnectManager.saveSettings(
-                                    context,
-                                    saved.copy(selectedPackages = saved.selectedPackages - app.selectionKey)
-                                )
-                            }
-                        )
+                        key(app.selectionKey) {
+                            SelectedAppRow(
+                                app = app,
+                                onRemove = {
+                                    val latest = SmartAppConnectManager.getSettings(context)
+                                    SmartAppConnectManager.saveSettings(
+                                        context,
+                                        latest.copy(selectedPackages = latest.selectedPackages - app.selectionKey)
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -439,29 +443,9 @@ fun SmartAppConnectScreen(
             }
         }
 
-        if (logs.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Activity Log", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        TextButton(onClick = { SmartAppConnectManager.clearLogs() }) {
-                            Text("Clear", fontSize = 12.sp)
-                        }
-                    }
-                    logs.takeLast(8).reversed().forEach { line ->
-                        Text(line, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
+        // Activity Log kept active internally in SmartAppConnectManager; hidden from UI.
+        if (false && logs.isNotEmpty()) {
+            Spacer(Modifier.height(0.dp))
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -578,8 +562,12 @@ private fun SmartAppPickerView(
 @Composable
 private fun SelectedAppRow(app: SmartAppEntry, onRemove: () -> Unit) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.selectionKey), app.selectionKey) {
-        if (value != null) return@produceState
+    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.selectionKey), key1 = app.selectionKey) {
+        val cached = smartAppIconCache.get(app.selectionKey)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             val d: Drawable? = SmartAppConnectManager.loadAppIcon(context, app)
             d?.let {
@@ -653,8 +641,12 @@ private fun SelectedAppRow(app: SmartAppEntry, onRemove: () -> Unit) {
 @Composable
 private fun PickerAppRow(app: SmartAppEntry, checked: Boolean, onToggle: () -> Unit) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.selectionKey), app.selectionKey) {
-        if (value != null) return@produceState
+    val bitmap by produceState<Bitmap?>(initialValue = smartAppIconCache.get(app.selectionKey), key1 = app.selectionKey) {
+        val cached = smartAppIconCache.get(app.selectionKey)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             val d: Drawable? = SmartAppConnectManager.loadAppIcon(context, app)
             d?.let {
