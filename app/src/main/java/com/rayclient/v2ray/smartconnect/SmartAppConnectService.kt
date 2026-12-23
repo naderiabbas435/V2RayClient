@@ -74,6 +74,9 @@ class SmartAppConnectService : Service() {
     }
     @Volatile private var inSelectedApp: Boolean = false
     @Volatile private var attemptedForCurrentEntry: Boolean = false
+    @Volatile private var activeSelectedPackage: String? = null
+    @Volatile private var recoveryAttempts: Int = 0
+    @Volatile private var lastAutoConnectAttemptMs: Long = 0L
     @Volatile private var lastEventQueryTimeMs: Long = 0L
 
     private val ignoredPackages = setOf(
@@ -220,6 +223,30 @@ class SmartAppConnectService : Service() {
                         handleForegroundChange(fg, cfg, fromUsageStats = true)
                     }
                 }
+                // Self-healing watchdog: if a SMART_APP VPN drops unexpectedly while the user
+                // is still inside a selected app (e.g. after 30-45 min idle/server reset),
+                // reconnect cleanly with a 15s cooldown and max 3 attempts per drop episode.
+                if (screenInteractive && inSelectedApp && !SmartAppConnectManager.suppressedUntilExit &&
+                    SmartAppConnectManager.connectionSource.value == ConnectionSource.SMART_APP
+                ) {
+                    val curState = combinedVpnState()
+                    val nowMs = System.currentTimeMillis()
+                    if (curState == VpnState.CONNECTED) {
+                        recoveryAttempts = 0
+                    } else if ((curState == VpnState.DISCONNECTED || curState == VpnState.ERROR) &&
+                        recoveryAttempts < 3 &&
+                        (nowMs - lastAutoConnectAttemptMs) >= 15_000L
+                    ) {
+                        val pkgToRecover = activeSelectedPackage ?: lastForegroundPkg ?: "active-app"
+                        recoveryAttempts++
+                        lastAutoConnectAttemptMs = nowMs
+                        SmartAppConnectManager.appendLog(
+                            "VPN dropped while inside $pkgToRecover — auto-recovering ($recoveryAttempts/3)"
+                        )
+                        autoConnectLastConfig(pkgToRecover)
+                    }
+                }
+
                 delay(if (screenInteractive) 900L else 3000L)
             }
         }
@@ -268,8 +295,10 @@ class SmartAppConnectService : Service() {
 
             val wasInSelected = inSelectedApp
             inSelectedApp = true
+            activeSelectedPackage = fgPackage
             if (!wasInSelected) {
                 attemptedForCurrentEntry = false
+                recoveryAttempts = 0
             }
 
             val state = combinedVpnState()
@@ -283,10 +312,13 @@ class SmartAppConnectService : Service() {
                 return
             }
             attemptedForCurrentEntry = true
+            lastAutoConnectAttemptMs = System.currentTimeMillis()
             autoConnectLastConfig(fgPackage)
         } else if (inSelectedApp) {
             inSelectedApp = false
+            activeSelectedPackage = null
             attemptedForCurrentEntry = false
+            recoveryAttempts = 0
             SmartAppConnectManager.suppressedUntilExit = false
 
             // Only auto-disconnect if VPN was started by Smart App Connect (never kill manual VPN!)
