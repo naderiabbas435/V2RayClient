@@ -7,12 +7,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.rayclient.v2ray.MainActivity
@@ -51,6 +54,24 @@ class SmartAppConnectService : Service() {
     @Volatile private var lastForegroundPkg: String? = null
     @Volatile private var lastUsageStatsPkg: String? = null
     @Volatile private var lastUsageStatsSeenAtMs: Long = 0L
+    @Volatile private var screenInteractive: Boolean = true
+    private var receiverRegistered: Boolean = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenInteractive = false
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = true
+                    // Reset foreground cache on unlock so returning to a selected app triggers cleanly
+                    lastForegroundPkg = null
+                    lastEventQueryTimeMs = System.currentTimeMillis() - 3000L
+                }
+            }
+        }
+    }
     @Volatile private var inSelectedApp: Boolean = false
     @Volatile private var attemptedForCurrentEntry: Boolean = false
     @Volatile private var lastEventQueryTimeMs: Long = 0L
@@ -68,6 +89,9 @@ class SmartAppConnectService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeInstance = this
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        screenInteractive = pm?.isInteractive ?: true
+        registerScreenReceiverIfNeeded()
         when (intent?.action) {
             ACTION_STOP -> {
                 stopMonitoringAndSelf()
@@ -81,6 +105,10 @@ class SmartAppConnectService : Service() {
                 }
                 startForegroundCompat()
                 startMonitorLoop()
+                pendingExternalPkg?.let { queued ->
+                    pendingExternalPkg = null
+                    handleExternalForegroundPackage(queued)
+                }
                 return START_STICKY
             }
         }
@@ -88,6 +116,7 @@ class SmartAppConnectService : Service() {
 
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null
+        unregisterScreenReceiverIfNeeded()
         monitorJob?.cancel()
         pendingDisconnectJob?.cancel()
         pendingDisambigJob?.cancel()
@@ -148,6 +177,25 @@ class SmartAppConnectService : Service() {
             .build()
     }
 
+    private fun registerScreenReceiverIfNeeded() {
+        if (receiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            registerReceiver(screenReceiver, filter)
+            receiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenReceiverIfNeeded() {
+        if (!receiverRegistered) return
+        runCatching { unregisterReceiver(screenReceiver) }
+        receiverRegistered = false
+    }
+
     private fun startMonitorLoop() {
         if (monitorJob?.isActive == true) return
         lastEventQueryTimeMs = System.currentTimeMillis() - 3000L
@@ -172,7 +220,7 @@ class SmartAppConnectService : Service() {
                         handleForegroundChange(fg, cfg, fromUsageStats = true)
                     }
                 }
-                delay(1500L)
+                delay(if (screenInteractive) 900L else 3000L)
             }
         }
     }
@@ -180,7 +228,7 @@ class SmartAppConnectService : Service() {
     private fun queryLatestForegroundPackage(): String? {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
         val now = System.currentTimeMillis()
-        val begin = (lastEventQueryTimeMs - 1000L).coerceAtLeast(now - 60_000L)
+        val begin = (lastEventQueryTimeMs - 1500L).coerceAtLeast(now - 60_000L)
         val events = runCatching { usm.queryEvents(begin, now) }.getOrNull() ?: return null
         val event = UsageEvents.Event()
         var latestPkg: String? = null
@@ -468,11 +516,15 @@ class SmartAppConnectService : Service() {
         @Volatile
         private var activeInstance: SmartAppConnectService? = null
 
+        @Volatile
+        private var pendingExternalPkg: String? = null
+
         fun notifyForegroundPackage(context: Context, pkg: String) {
             val svc = activeInstance
             if (svc != null) {
                 svc.handleExternalForegroundPackage(pkg)
             } else if (SmartAppConnectManager.getSettings(context).enabled) {
+                pendingExternalPkg = pkg
                 SmartAppConnectManager.startMonitorService(context)
             }
         }

@@ -4545,7 +4545,7 @@ fun SettingsScreen(
                             .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        EngineMode.entries.forEach { mode ->
+                        EngineMode.entries.filter { it != EngineMode.TELEGRAM }.forEach { mode ->
                             val isSelected = engineMode == mode
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
