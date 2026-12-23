@@ -11,8 +11,8 @@ android {
         applicationId = "com.rayclient.v2ray"
         minSdk = 26
         targetSdk = 35
-        versionCode = 68
-        versionName = "3.3.4.7"
+        versionCode = 69
+        versionName = "3.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

@@ -153,6 +153,9 @@ import com.rayclient.v2ray.splittunnel.SplitTunnelingScreen
 import androidx.compose.material.icons.rounded.AutoMode
 import com.rayclient.v2ray.smartconnect.SmartAppConnectManager
 import com.rayclient.v2ray.smartconnect.SmartAppConnectScreen
+import com.rayclient.v2ray.monitor.MonitorRepository
+import com.rayclient.v2ray.monitor.MonitorRootScreen
+import com.rayclient.v2ray.monitor.MonitorSection
 import com.rayclient.v2ray.vpn.EngineRouter
 import com.rayclient.v2ray.vpn.ResolvedEngine
 import android.graphics.Bitmap
@@ -190,6 +193,7 @@ enum class NavTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
     SERVERS("Servers", Icons.Rounded.Dns),
     STATS("Network", Icons.Rounded.BarChart),
+    MONITOR("Monitor", Icons.Rounded.Speed),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
@@ -327,6 +331,7 @@ fun NuvixApp(
 
     var currentTab by remember { mutableStateOf(NavTab.HOME) }
     var activeSettingsSubScreen by remember { mutableStateOf<String?>(null) }
+    var activeMonitorSection by remember { mutableStateOf(MonitorSection.DASHBOARD) }
     var engineMenuExpanded by remember { mutableStateOf(false) }
     var lastBackPressTimeMs by remember { mutableStateOf(0L) }
     var showLeakDetailsScreen by remember { mutableStateOf(false) }
@@ -496,6 +501,59 @@ fun NuvixApp(
         } else {
             externalLiveLatencyMs = null
             externalConnectionQuality = ConnectionQuality.IDLE
+        }
+    }
+
+    // Monitor telemetry initialization, session tracking & lightweight sampling
+    val monitorConfig by MonitorRepository.config.collectAsState()
+    val monitorActiveEngineLabel = when {
+        isWgActive -> "WireGuard / AmneziaWG"
+        isOvpnActive -> "OpenVPN"
+        else -> when (engineMode) {
+            EngineMode.SINGBOX -> "sing-box"
+            EngineMode.XRAY -> "Xray"
+            else -> activeConfig?.let { EngineRouter.protocolDisplayName(it) } ?: "Auto"
+        }
+    }
+    LaunchedEffect(Unit) {
+        MonitorRepository.init(context)
+    }
+    LaunchedEffect(vpnState, selectedId, isWgActive, isOvpnActive) {
+        MonitorRepository.onVpnStateChanged(
+            connected = vpnState == VpnState.CONNECTED,
+            configName = activeConfig?.remark ?: "Unnamed Config",
+            engineName = monitorActiveEngineLabel,
+            rxBytes = trafficStats.rxBytes,
+            txBytes = trafficStats.txBytes,
+            finalStatus = when (vpnState) {
+                VpnState.CONNECTED -> "Connected"
+                VpnState.ERROR -> "Error"
+                else -> "Disconnected"
+            }
+        )
+    }
+    LaunchedEffect(monitorConfig.sampleIntervalSec, monitorConfig.historyEnabled, monitorConfig.liveChartsEnabled, currentTab) {
+        while (true) {
+            val isMonitorVisible = currentTab == NavTab.MONITOR
+            val shouldCollect = isMonitorVisible || monitorConfig.historyEnabled
+            if (shouldCollect) {
+                MonitorRepository.collectAndStoreSample(
+                    vpnConnected = vpnState == VpnState.CONNECTED,
+                    engineName = monitorActiveEngineLabel,
+                    totalRxBytes = trafficStats.rxBytes,
+                    totalTxBytes = trafficStats.txBytes,
+                    pingMs = liveLatencyMs?.takeIf { it > 0L },
+                    jitterMs = qualitySnap.jitterMs,
+                    packetLossPct = qualitySnap.packetLossPct,
+                    persist = monitorConfig.historyEnabled
+                )
+            }
+            val delaySec = if (isMonitorVisible && monitorConfig.liveChartsEnabled) {
+                monitorConfig.sampleIntervalSec.coerceIn(5, 60)
+            } else {
+                monitorConfig.sampleIntervalSec.coerceAtLeast(15)
+            }
+            kotlinx.coroutines.delay(delaySec * 1000L)
         }
     }
 
@@ -1324,6 +1382,9 @@ fun NuvixApp(
             currentTab == NavTab.SETTINGS && activeSettingsSubScreen != null -> {
                 activeSettingsSubScreen = null
             }
+            currentTab == NavTab.MONITOR && activeMonitorSection != MonitorSection.DASHBOARD -> {
+                activeMonitorSection = MonitorSection.DASHBOARD
+            }
             // Priority 3: Return from any non-Home tab to Home
             currentTab != NavTab.HOME -> {
                 currentTab = NavTab.HOME
@@ -1871,6 +1932,13 @@ fun NuvixApp(
                     activeConfig = activeConfig,
                     customCategories = customCategories
                 )
+                NavTab.MONITOR -> MonitorRootScreen(
+                    activeSection = activeMonitorSection,
+                    onSectionChange = { activeMonitorSection = it },
+                    onBack = { handleUnifiedBack() },
+                    vpnConnected = vpnState == VpnState.CONNECTED,
+                    activeEngineName = monitorActiveEngineLabel
+                )
                 NavTab.SETTINGS -> {
                     LaunchedEffect(Unit) {
                         DnsSettingsManager.init(context)
@@ -1935,6 +2003,11 @@ fun NuvixApp(
                             onOpenSmartAppConnect = {
                                 engineMenuExpanded = false
                                 activeSettingsSubScreen = "smart_connect"
+                            },
+                            onOpenMonitorSettings = {
+                                engineMenuExpanded = false
+                                activeMonitorSection = MonitorSection.SETTINGS
+                                currentTab = NavTab.MONITOR
                             },
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
@@ -4459,6 +4532,7 @@ fun SettingsScreen(
     onOpenSplitTunneling: () -> Unit = {},
     smartConnectSummary: String = "Disabled",
     onOpenSmartAppConnect: () -> Unit = {},
+    onOpenMonitorSettings: () -> Unit = {},
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -4717,6 +4791,45 @@ fun SettingsScreen(
                 )
             }
         }
+
+        // Monitor Settings Entry
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenMonitorSettings() }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.Speed,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Monitor Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "History, intervals, retention & alerts",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
 
         Surface(
             shape = RoundedCornerShape(24.dp),
