@@ -94,6 +94,10 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -156,6 +160,14 @@ import com.rayclient.v2ray.smartconnect.SmartAppConnectScreen
 import com.rayclient.v2ray.monitor.MonitorRepository
 import com.rayclient.v2ray.monitor.MonitorRootScreen
 import com.rayclient.v2ray.monitor.MonitorSection
+import com.rayclient.v2ray.killswitch.KillSwitchManager
+import com.rayclient.v2ray.killswitch.KillSwitchScreen
+import com.rayclient.v2ray.boot.AutoBootManager
+import com.rayclient.v2ray.boot.AutoBootScreen
+import com.rayclient.v2ray.export.SingleConfigExportDialog
+import com.rayclient.v2ray.export.BulkExportDialog
+import com.rayclient.v2ray.ui.ServersToolAction
+import com.rayclient.v2ray.ui.ServersToolbarPrefs
 import com.rayclient.v2ray.vpn.EngineRouter
 import com.rayclient.v2ray.vpn.ResolvedEngine
 import android.graphics.Bitmap
@@ -193,7 +205,7 @@ enum class NavTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
     SERVERS("Servers", Icons.Rounded.Dns),
     STATS("Network", Icons.Rounded.BarChart),
-    MONITOR("Monitor", Icons.Rounded.Speed),
+    MONITOR("Monitor", Icons.Rounded.Analytics),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
@@ -332,6 +344,12 @@ fun NuvixApp(
     var currentTab by remember { mutableStateOf(NavTab.HOME) }
     var activeSettingsSubScreen by remember { mutableStateOf<String?>(null) }
     var activeMonitorSection by remember { mutableStateOf(MonitorSection.DASHBOARD) }
+    var singleExportConfig by remember { mutableStateOf<V2RayConfig?>(null) }
+    var showBulkExportDialog by remember { mutableStateOf(false) }
+    var toolsMenuExpanded by remember { mutableStateOf(false) }
+    var showEditToolbarDialog by remember { mutableStateOf(false) }
+    var pinnedToolbarActions by remember { mutableStateOf(ServersToolbarPrefs.loadPinned(context)) }
+    var prevVpnStateForKs by remember { mutableStateOf(VpnState.DISCONNECTED) }
     var engineMenuExpanded by remember { mutableStateOf(false) }
     var lastBackPressTimeMs by remember { mutableStateOf(0L) }
     var showLeakDetailsScreen by remember { mutableStateOf(false) }
@@ -518,6 +536,23 @@ fun NuvixApp(
     }
     LaunchedEffect(Unit) {
         MonitorRepository.init(context)
+        KillSwitchManager.init(context)
+        AutoBootManager.init(context)
+    }
+    LaunchedEffect(vpnState) {
+        val wasConnected = prevVpnStateForKs == VpnState.CONNECTED
+        val isNowConnected = vpnState == VpnState.CONNECTED
+        val isError = vpnState == VpnState.ERROR
+        if (prevVpnStateForKs != vpnState) {
+            val unexpectedDrop = wasConnected && (vpnState == VpnState.DISCONNECTED || isError) &&
+                SmartAppConnectManager.connectionSource.value != com.rayclient.v2ray.smartconnect.ConnectionSource.NONE
+            KillSwitchManager.onVpnStateTransition(
+                connected = isNowConnected,
+                wasUnexpectedDrop = unexpectedDrop,
+                isError = isError
+            )
+            prevVpnStateForKs = vpnState
+        }
     }
     LaunchedEffect(vpnState, selectedId, isWgActive, isOvpnActive) {
         MonitorRepository.onVpnStateChanged(
@@ -1644,44 +1679,101 @@ fun NuvixApp(
                         containerColor = MaterialTheme.colorScheme.background
                     ),
                     actions = {
-                        if (currentTab == NavTab.SERVERS && configs.isNotEmpty()) {
-                            IconButton(
-                                modifier = Modifier.size(40.dp),
-                                onClick = {
-                                    showSearchBar = !showSearchBar
-                                    if (!showSearchBar) searchQuery = ""
+                        if (currentTab == NavTab.SERVERS) {
+                            val triggerTool: (ServersToolAction) -> Unit = { action ->
+                                when (action) {
+                                    ServersToolAction.ADD -> showAddSheet = true
+                                    ServersToolAction.IMPORT -> filePickerLauncher.launch(arrayOf("*/*"))
+                                    ServersToolAction.PING_ALL -> {
+                                        if (configs.isNotEmpty()) testAllPings(protocolFilter)
+                                        else Toast.makeText(context, "No configs to ping", Toast.LENGTH_SHORT).show()
+                                    }
+                                    ServersToolAction.SEARCH -> {
+                                        showSearchBar = !showSearchBar
+                                        if (!showSearchBar) searchQuery = ""
+                                    }
+                                    ServersToolAction.SORT -> sortMenuExpanded = true
+                                    ServersToolAction.EXPORT -> {
+                                        if (configs.isNotEmpty()) showBulkExportDialog = true
+                                        else Toast.makeText(context, "No configs to export", Toast.LENGTH_SHORT).show()
+                                    }
+                                    ServersToolAction.DELETE -> deleteMenuExpanded = true
                                 }
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Search,
-                                    contentDescription = "Search",
-                                    modifier = Modifier.size(22.dp),
-                                    tint = if (showSearchBar) MaterialTheme.colorScheme.primary else LocalContentColor.current
-                                )
                             }
-                            IconButton(
-                                modifier = Modifier.size(40.dp),
-                                onClick = { testAllPings(protocolFilter) }
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Bolt,
-                                    contentDescription = "Ping All",
-                                    modifier = Modifier.size(22.dp),
-                                    tint = if (isTestingPing) MaterialTheme.colorScheme.primary else LocalContentColor.current
-                                )
+                            val toolIcon: (ServersToolAction) -> ImageVector = { action ->
+                                when (action) {
+                                    ServersToolAction.ADD -> Icons.Rounded.Add
+                                    ServersToolAction.IMPORT -> Icons.Rounded.FileOpen
+                                    ServersToolAction.PING_ALL -> Icons.Rounded.Bolt
+                                    ServersToolAction.SEARCH -> Icons.Rounded.Search
+                                    ServersToolAction.SORT -> Icons.Rounded.Sort
+                                    ServersToolAction.EXPORT -> Icons.Rounded.FileDownload
+                                    ServersToolAction.DELETE -> Icons.Rounded.DeleteOutline
+                                }
                             }
+
+                            // Show up to 3 pinned actions neatly beside the Tools menu
+                            pinnedToolbarActions.take(3).forEach { act ->
+                                IconButton(
+                                    modifier = Modifier.size(38.dp),
+                                    onClick = { triggerTool(act) }
+                                ) {
+                                    Icon(
+                                        toolIcon(act),
+                                        contentDescription = act.label,
+                                        modifier = Modifier.size(21.dp),
+                                        tint = when {
+                                            act == ServersToolAction.SEARCH && showSearchBar -> MaterialTheme.colorScheme.primary
+                                            act == ServersToolAction.PING_ALL && isTestingPing -> MaterialTheme.colorScheme.primary
+                                            act == ServersToolAction.SORT && sortMode != "DEFAULT" -> MaterialTheme.colorScheme.primary
+                                            else -> LocalContentColor.current
+                                        }
+                                    )
+                                }
+                            }
+
+                            // Unified Tools / More Actions Menu
                             Box {
                                 IconButton(
                                     modifier = Modifier.size(40.dp),
-                                    onClick = { sortMenuExpanded = true }
+                                    onClick = { toolsMenuExpanded = true }
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Sort,
-                                        contentDescription = "Sort",
-                                        modifier = Modifier.size(22.dp),
-                                        tint = if (sortMode != "DEFAULT") MaterialTheme.colorScheme.primary else LocalContentColor.current
+                                        Icons.Rounded.Tune,
+                                        contentDescription = "Tools",
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
+                                DropdownMenu(
+                                    expanded = toolsMenuExpanded,
+                                    onDismissRequest = { toolsMenuExpanded = false }
+                                ) {
+                                    ServersToolAction.entries.forEach { act ->
+                                        val isPinned = pinnedToolbarActions.contains(act)
+                                        DropdownMenuItem(
+                                            text = { Text(act.label, fontSize = 13.sp) },
+                                            leadingIcon = { Icon(toolIcon(act), contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            trailingIcon = if (isPinned) {
+                                                { Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary) }
+                                            } else null,
+                                            onClick = {
+                                                toolsMenuExpanded = false
+                                                triggerTool(act)
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Edit Toolbar", fontWeight = FontWeight.SemiBold, fontSize = 13.sp) },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            showEditToolbarDialog = true
+                                        }
+                                    )
+                                }
+
+                                // Sort Sub-menu anchored here
                                 DropdownMenu(
                                     expanded = sortMenuExpanded,
                                     onDismissRequest = { sortMenuExpanded = false }
@@ -1705,18 +1797,8 @@ fun NuvixApp(
                                         )
                                     }
                                 }
-                            }
-                            Box {
-                                IconButton(
-                                    modifier = Modifier.size(40.dp),
-                                    onClick = { deleteMenuExpanded = true }
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Delete",
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
+
+                                // Delete Sub-menu anchored here
                                 DropdownMenu(
                                     expanded = deleteMenuExpanded,
                                     onDismissRequest = { deleteMenuExpanded = false }
@@ -1757,16 +1839,6 @@ fun NuvixApp(
                                         }
                                     )
                                 }
-                            }
-                            IconButton(
-                                modifier = Modifier.size(40.dp),
-                                onClick = { showAddSheet = true }
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    contentDescription = "Add",
-                                    modifier = Modifier.size(22.dp)
-                                )
                             }
                         }
                     }
@@ -1924,7 +1996,26 @@ fun NuvixApp(
                         qrScanLauncher.launch(opts)
                     },
                     onCreateWg = { showCreateWgDialog = true },
-                    onOpenAdd = { showAddDialog = true }
+                    onOpenAdd = { showAddDialog = true },
+                    onExportConfig = { cfg -> singleExportConfig = cfg },
+                    onConnectConfig = { cfg ->
+                        val isThisSelected = cfg.id == selectedId
+                        when {
+                            isThisSelected && (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING) -> {
+                                toggleConnection()
+                            }
+                            vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING -> {
+                                selectedId = cfg.id
+                                repo.setSelectedId(cfg.id)
+                                startSelectedEngine(cfg)
+                            }
+                            else -> {
+                                selectedId = cfg.id
+                                repo.setSelectedId(cfg.id)
+                                toggleConnection()
+                            }
+                        }
+                    }
                 )
                 NavTab.STATS -> NetworkIntelligenceScreen(
                     vpnState = vpnState,
@@ -1982,6 +2073,14 @@ fun NuvixApp(
                                 onBack = { handleUnifiedBack() }
                             )
                         }
+                        "kill_switch" -> KillSwitchScreen(
+                            isVpnConnected = isAnyVpnConnected,
+                            onBack = { handleUnifiedBack() }
+                        )
+                        "auto_boot" -> AutoBootScreen(
+                            configs = configs,
+                            onBack = { handleUnifiedBack() }
+                        )
                         else -> SettingsScreen(
                             engineMode = engineMode,
                             onEngineModeChange = {
@@ -2009,6 +2108,16 @@ fun NuvixApp(
                                 engineMenuExpanded = false
                                 activeMonitorSection = MonitorSection.SETTINGS
                                 currentTab = NavTab.MONITOR
+                            },
+                            killSwitchSummary = KillSwitchManager.summaryLabel(KillSwitchManager.state.collectAsState().value),
+                            onOpenKillSwitch = {
+                                engineMenuExpanded = false
+                                activeSettingsSubScreen = "kill_switch"
+                            },
+                            autoBootSummary = AutoBootManager.summaryLabel(AutoBootManager.state.collectAsState().value),
+                            onOpenAutoBoot = {
+                                engineMenuExpanded = false
+                                activeSettingsSubScreen = "auto_boot"
                             },
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
@@ -2826,6 +2935,106 @@ fun NuvixApp(
         )
     }
 
+
+    singleExportConfig?.let { cfg ->
+        SingleConfigExportDialog(
+            config = cfg,
+            onDismiss = { singleExportConfig = null }
+        )
+    }
+    if (showBulkExportDialog) {
+        BulkExportDialog(
+            configs = configs,
+            customCategories = customCategories,
+            preselectedIds = multiSelectIds,
+            onDismiss = { showBulkExportDialog = false }
+        )
+    }
+    if (showEditToolbarDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditToolbarDialog = false },
+            title = { Text("Edit Servers Toolbar", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Pin up to 3 favorite tools to the top bar. All tools always remain inside the Tools menu.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (pinnedToolbarActions.isNotEmpty()) {
+                        Text("Pinned Order", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        pinnedToolbarActions.forEachIndexed { idx, act ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${idx + 1}. ${act.label}", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                IconButton(
+                                    enabled = idx > 0,
+                                    onClick = {
+                                        val mutable = pinnedToolbarActions.toMutableList()
+                                        val tmp = mutable[idx - 1]
+                                        mutable[idx - 1] = mutable[idx]
+                                        mutable[idx] = tmp
+                                        pinnedToolbarActions = mutable
+                                        ServersToolbarPrefs.savePinned(context, mutable)
+                                    }
+                                ) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(18.dp)) }
+                                IconButton(
+                                    enabled = idx < pinnedToolbarActions.lastIndex,
+                                    onClick = {
+                                        val mutable = pinnedToolbarActions.toMutableList()
+                                        val tmp = mutable[idx + 1]
+                                        mutable[idx + 1] = mutable[idx]
+                                        mutable[idx] = tmp
+                                        pinnedToolbarActions = mutable
+                                        ServersToolbarPrefs.savePinned(context, mutable)
+                                    }
+                                ) { Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(18.dp)) }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    ServersToolAction.entries.forEach { act ->
+                        val checked = pinnedToolbarActions.contains(act)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val next = if (checked) {
+                                        pinnedToolbarActions - act
+                                    } else {
+                                        pinnedToolbarActions + act
+                                    }
+                                    pinnedToolbarActions = next
+                                    ServersToolbarPrefs.savePinned(context, next)
+                                },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { want ->
+                                    val next = if (want) (pinnedToolbarActions + act).distinct() else pinnedToolbarActions - act
+                                    pinnedToolbarActions = next
+                                    ServersToolbarPrefs.savePinned(context, next)
+                                }
+                            )
+                            Text(act.label, fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showEditToolbarDialog = false }) { Text("Done") }
+            }
+        )
+    }
+
     if (showSubDialog) {
         var subName by remember { mutableStateOf("") }
         var subUrl by remember { mutableStateOf("") }
@@ -3040,31 +3249,35 @@ fun DashboardScreen(
                         )
                     }
 
-                    if (isConnected) {
-                        val (qLabel, qColor) = when (connectionQuality) {
+                    val (qLabel, qColor) = when (vpnState) {
+                        VpnState.DISCONNECTED -> "Not Connected" to Color(0xFF94A3B8)
+                        VpnState.CONNECTING -> "Checking..." to Color(0xFF3B82F6)
+                        VpnState.DISCONNECTING -> "Disconnecting..." to Color(0xFF94A3B8)
+                        VpnState.ERROR -> "Unavailable" to Color(0xFFEF4444)
+                        VpnState.CONNECTED -> when (connectionQuality) {
                             ConnectionQuality.EXCELLENT -> "Excellent" to Color(0xFF10B981)
                             ConnectionQuality.GOOD -> "Good" to Color(0xFFF59E0B)
                             ConnectionQuality.UNSTABLE -> "Unstable" to Color(0xFFF97316)
                             ConnectionQuality.POOR -> "Poor" to Color(0xFFEF4444)
-                            ConnectionQuality.IDLE -> "Checking" to Color(0xFF94A3B8)
+                            ConnectionQuality.IDLE -> "Checking..." to Color(0xFF94A3B8)
                         }
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = qColor.copy(alpha = 0.14f)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = qColor.copy(alpha = 0.14f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(qColor)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(qLabel, color = qColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(qColor)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(qLabel, color = qColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -3785,7 +3998,9 @@ fun ServersScreen(
     onImportFile: () -> Unit,
     onScanQr: () -> Unit,
     onCreateWg: () -> Unit,
-    onOpenAdd: () -> Unit
+    onOpenAdd: () -> Unit,
+    onExportConfig: (V2RayConfig) -> Unit = {},
+    onConnectConfig: (V2RayConfig) -> Unit = {}
 ) {
     if (configs.isEmpty()) {
         val scrollState = rememberScrollState()
@@ -4292,6 +4507,43 @@ fun ServersScreen(
                                 }
                             }
 
+                            // Per-Config Connect / Disconnect shortcut (reuses Home engine)
+                            val isCardSelected = config.id == selectedId
+                            val isCardConnected = isCardSelected && vpnState == VpnState.CONNECTED
+                            val isCardConnecting = isCardSelected && vpnState == VpnState.CONNECTING
+                            val isCardDisconnecting = isCardSelected && vpnState == VpnState.DISCONNECTING
+                            val isCardError = isCardSelected && vpnState == VpnState.ERROR
+                            val btnColor = when {
+                                isCardConnected -> Color(0xFFEF4444)
+                                isCardConnecting || isCardDisconnecting -> Color(0xFFF59E0B)
+                                isCardError -> Color(0xFFEF4444)
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            val btnLabel = when {
+                                isCardConnected -> "Disconnect"
+                                isCardConnecting -> "…"
+                                isCardDisconnecting -> "…"
+                                isCardError -> "Retry"
+                                else -> "Connect"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = btnColor.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onConnectConfig(config) }
+                            ) {
+                                Text(
+                                    text = btnLabel,
+                                    color = btnColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    maxLines = 1
+                                )
+                            }
+
                             // 3-Dot Menu (Test Ping removed)
                             Box {
                                 IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
@@ -4340,6 +4592,14 @@ fun ServersScreen(
                                         onClick = {
                                             menuExpanded = false
                                             onCopy(config)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Export") },
+                                        leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onExportConfig(config)
                                         }
                                     )
                                     DropdownMenuItem(
@@ -4534,6 +4794,10 @@ fun SettingsScreen(
     smartConnectSummary: String = "Disabled",
     onOpenSmartAppConnect: () -> Unit = {},
     onOpenMonitorSettings: () -> Unit = {},
+    killSwitchSummary: String = "Disabled",
+    onOpenKillSwitch: () -> Unit = {},
+    autoBootSummary: String = "Disabled",
+    onOpenAutoBoot: () -> Unit = {},
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -4830,6 +5094,83 @@ fun SettingsScreen(
                 )
             }
         }
+
+        // Kill Switch Entry
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenKillSwitch() }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Kill Switch", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        killSwitchSummary,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Auto Connect on Boot Entry
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenAutoBoot() }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto Connect on Boot", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        autoBootSummary,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
 
 
         Surface(
