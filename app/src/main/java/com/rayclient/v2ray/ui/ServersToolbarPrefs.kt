@@ -9,7 +9,6 @@ enum class ServersToolAction(val id: String, val label: String) {
     PING_ALL("ping", "Ping All"),
     SEARCH("search", "Search"),
     SORT("sort", "Sort Configurations"),
-    EXPORT("export", "Export Configurations"),
     DELETE("delete", "Delete / Cleanup")
 }
 

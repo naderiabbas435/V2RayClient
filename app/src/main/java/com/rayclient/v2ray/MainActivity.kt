@@ -95,8 +95,6 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.*
@@ -160,12 +158,6 @@ import com.rayclient.v2ray.smartconnect.SmartAppConnectScreen
 import com.rayclient.v2ray.monitor.MonitorRepository
 import com.rayclient.v2ray.monitor.MonitorRootScreen
 import com.rayclient.v2ray.monitor.MonitorSection
-import com.rayclient.v2ray.killswitch.KillSwitchManager
-import com.rayclient.v2ray.killswitch.KillSwitchScreen
-import com.rayclient.v2ray.boot.AutoBootManager
-import com.rayclient.v2ray.boot.AutoBootScreen
-import com.rayclient.v2ray.export.SingleConfigExportDialog
-import com.rayclient.v2ray.export.BulkExportDialog
 import com.rayclient.v2ray.ui.ServersToolAction
 import com.rayclient.v2ray.ui.ServersToolbarPrefs
 import com.rayclient.v2ray.vpn.EngineRouter
@@ -344,12 +336,9 @@ fun NuvixApp(
     var currentTab by remember { mutableStateOf(NavTab.HOME) }
     var activeSettingsSubScreen by remember { mutableStateOf<String?>(null) }
     var activeMonitorSection by remember { mutableStateOf(MonitorSection.DASHBOARD) }
-    var singleExportConfig by remember { mutableStateOf<V2RayConfig?>(null) }
-    var showBulkExportDialog by remember { mutableStateOf(false) }
     var toolsMenuExpanded by remember { mutableStateOf(false) }
     var showEditToolbarDialog by remember { mutableStateOf(false) }
     var pinnedToolbarActions by remember { mutableStateOf(ServersToolbarPrefs.loadPinned(context)) }
-    var prevVpnStateForKs by remember { mutableStateOf(VpnState.DISCONNECTED) }
     var engineMenuExpanded by remember { mutableStateOf(false) }
     var lastBackPressTimeMs by remember { mutableStateOf(0L) }
     var showLeakDetailsScreen by remember { mutableStateOf(false) }
@@ -536,23 +525,6 @@ fun NuvixApp(
     }
     LaunchedEffect(Unit) {
         MonitorRepository.init(context)
-        KillSwitchManager.init(context)
-        AutoBootManager.init(context)
-    }
-    LaunchedEffect(vpnState) {
-        val wasConnected = prevVpnStateForKs == VpnState.CONNECTED
-        val isNowConnected = vpnState == VpnState.CONNECTED
-        val isError = vpnState == VpnState.ERROR
-        if (prevVpnStateForKs != vpnState) {
-            val unexpectedDrop = wasConnected && (vpnState == VpnState.DISCONNECTED || isError) &&
-                SmartAppConnectManager.connectionSource.value != com.rayclient.v2ray.smartconnect.ConnectionSource.NONE
-            KillSwitchManager.onVpnStateTransition(
-                connected = isNowConnected,
-                wasUnexpectedDrop = unexpectedDrop,
-                isError = isError
-            )
-            prevVpnStateForKs = vpnState
-        }
     }
     LaunchedEffect(vpnState, selectedId, isWgActive, isOvpnActive) {
         MonitorRepository.onVpnStateChanged(
@@ -1693,10 +1665,6 @@ fun NuvixApp(
                                         if (!showSearchBar) searchQuery = ""
                                     }
                                     ServersToolAction.SORT -> sortMenuExpanded = true
-                                    ServersToolAction.EXPORT -> {
-                                        if (configs.isNotEmpty()) showBulkExportDialog = true
-                                        else Toast.makeText(context, "No configs to export", Toast.LENGTH_SHORT).show()
-                                    }
                                     ServersToolAction.DELETE -> deleteMenuExpanded = true
                                 }
                             }
@@ -1707,12 +1675,10 @@ fun NuvixApp(
                                     ServersToolAction.PING_ALL -> Icons.Rounded.Bolt
                                     ServersToolAction.SEARCH -> Icons.Rounded.Search
                                     ServersToolAction.SORT -> Icons.Rounded.Sort
-                                    ServersToolAction.EXPORT -> Icons.Rounded.FileDownload
                                     ServersToolAction.DELETE -> Icons.Rounded.DeleteOutline
                                 }
                             }
 
-                            // Show up to 3 pinned actions neatly beside the Tools menu
                             pinnedToolbarActions.take(3).forEach { act ->
                                 IconButton(
                                     modifier = Modifier.size(38.dp),
@@ -1732,7 +1698,6 @@ fun NuvixApp(
                                 }
                             }
 
-                            // Unified Tools / More Actions Menu
                             Box {
                                 IconButton(
                                     modifier = Modifier.size(40.dp),
@@ -1773,7 +1738,6 @@ fun NuvixApp(
                                     )
                                 }
 
-                                // Sort Sub-menu anchored here
                                 DropdownMenu(
                                     expanded = sortMenuExpanded,
                                     onDismissRequest = { sortMenuExpanded = false }
@@ -1798,7 +1762,6 @@ fun NuvixApp(
                                     }
                                 }
 
-                                // Delete Sub-menu anchored here
                                 DropdownMenu(
                                     expanded = deleteMenuExpanded,
                                     onDismissRequest = { deleteMenuExpanded = false }
@@ -1997,7 +1960,6 @@ fun NuvixApp(
                     },
                     onCreateWg = { showCreateWgDialog = true },
                     onOpenAdd = { showAddDialog = true },
-                    onExportConfig = { cfg -> singleExportConfig = cfg },
                     onConnectConfig = { cfg ->
                         val isThisSelected = cfg.id == selectedId
                         when {
@@ -2073,14 +2035,6 @@ fun NuvixApp(
                                 onBack = { handleUnifiedBack() }
                             )
                         }
-                        "kill_switch" -> KillSwitchScreen(
-                            isVpnConnected = isAnyVpnConnected,
-                            onBack = { handleUnifiedBack() }
-                        )
-                        "auto_boot" -> AutoBootScreen(
-                            configs = configs,
-                            onBack = { handleUnifiedBack() }
-                        )
                         else -> SettingsScreen(
                             engineMode = engineMode,
                             onEngineModeChange = {
@@ -2108,16 +2062,6 @@ fun NuvixApp(
                                 engineMenuExpanded = false
                                 activeMonitorSection = MonitorSection.SETTINGS
                                 currentTab = NavTab.MONITOR
-                            },
-                            killSwitchSummary = KillSwitchManager.summaryLabel(KillSwitchManager.state.collectAsState().value),
-                            onOpenKillSwitch = {
-                                engineMenuExpanded = false
-                                activeSettingsSubScreen = "kill_switch"
-                            },
-                            autoBootSummary = AutoBootManager.summaryLabel(AutoBootManager.state.collectAsState().value),
-                            onOpenAutoBoot = {
-                                engineMenuExpanded = false
-                                activeSettingsSubScreen = "auto_boot"
                             },
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
@@ -2936,20 +2880,6 @@ fun NuvixApp(
     }
 
 
-    singleExportConfig?.let { cfg ->
-        SingleConfigExportDialog(
-            config = cfg,
-            onDismiss = { singleExportConfig = null }
-        )
-    }
-    if (showBulkExportDialog) {
-        BulkExportDialog(
-            configs = configs,
-            customCategories = customCategories,
-            preselectedIds = multiSelectIds,
-            onDismiss = { showBulkExportDialog = false }
-        )
-    }
     if (showEditToolbarDialog) {
         AlertDialog(
             onDismissRequest = { showEditToolbarDialog = false },
@@ -3006,11 +2936,7 @@ fun NuvixApp(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    val next = if (checked) {
-                                        pinnedToolbarActions - act
-                                    } else {
-                                        pinnedToolbarActions + act
-                                    }
+                                    val next = if (checked) pinnedToolbarActions - act else pinnedToolbarActions + act
                                     pinnedToolbarActions = next
                                     ServersToolbarPrefs.savePinned(context, next)
                                 },
@@ -3999,7 +3925,6 @@ fun ServersScreen(
     onScanQr: () -> Unit,
     onCreateWg: () -> Unit,
     onOpenAdd: () -> Unit,
-    onExportConfig: (V2RayConfig) -> Unit = {},
     onConnectConfig: (V2RayConfig) -> Unit = {}
 ) {
     if (configs.isEmpty()) {
@@ -4595,14 +4520,6 @@ fun ServersScreen(
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Export") },
-                                        leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onExportConfig(config)
-                                        }
-                                    )
-                                    DropdownMenuItem(
                                         text = { Text("Share") },
                                         leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
                                         onClick = {
@@ -4794,10 +4711,6 @@ fun SettingsScreen(
     smartConnectSummary: String = "Disabled",
     onOpenSmartAppConnect: () -> Unit = {},
     onOpenMonitorSettings: () -> Unit = {},
-    killSwitchSummary: String = "Disabled",
-    onOpenKillSwitch: () -> Unit = {},
-    autoBootSummary: String = "Disabled",
-    onOpenAutoBoot: () -> Unit = {},
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -5094,83 +5007,6 @@ fun SettingsScreen(
                 )
             }
         }
-
-        // Kill Switch Entry
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onOpenKillSwitch() }
-        ) {
-            Row(
-                modifier = Modifier.padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Rounded.Shield,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Kill Switch", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text(
-                        killSwitchSummary,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // Auto Connect on Boot Entry
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onOpenAutoBoot() }
-        ) {
-            Row(
-                modifier = Modifier.padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Rounded.PowerSettingsNew,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto Connect on Boot", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text(
-                        autoBootSummary,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
 
 
         Surface(
