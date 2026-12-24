@@ -61,6 +61,22 @@ object XrayCoreManager {
         }
     }
 
+    fun extractConciseError(raw: String): String {
+        val lines = raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .filterNot { it.startsWith("Xray ") && it.contains("Penetrates Everything") }
+            .filterNot { it.startsWith("A unified platform for anti-censorship") }
+        val errorLine = lines.lastOrNull {
+            it.contains("Failed to start", ignoreCase = true) ||
+                it.contains("error", ignoreCase = true) ||
+                it.contains("invalid", ignoreCase = true) ||
+                it.contains("unknown", ignoreCase = true) ||
+                it.contains("cannot", ignoreCase = true)
+        } ?: lines.lastOrNull()
+        return (errorLine ?: "Invalid Xray configuration").take(220)
+    }
+
     fun getVersion(context: Context): String {
         cachedVersion?.let { return it }
         val bin = getBinaryPath(context)
@@ -90,12 +106,17 @@ object XrayCoreManager {
             pb.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
             val proc = pb.start()
             val out = proc.inputStream.bufferedReader().readText().trim()
-            val exited = proc.waitFor(6, TimeUnit.SECONDS)
+            val exited = proc.waitFor(10, TimeUnit.SECONDS)
             if (!exited) {
                 proc.destroyForcibly()
                 return "Xray config validation timed out"
             }
-            if (proc.exitValue() == 0) null else out.ifBlank { "Invalid Xray configuration" }
+            if (proc.exitValue() == 0) {
+                null
+            } else {
+                appendLog("[check-failed] $out")
+                extractConciseError(out)
+            }
         } catch (e: Exception) {
             e.message ?: "Xray config check failed"
         } finally {
@@ -147,12 +168,11 @@ object XrayCoreManager {
             start()
         }
 
-        // Wait up to 4s for the local SOCKS5 port to open
-        val deadline = System.currentTimeMillis() + 4000L
+        val deadline = System.currentTimeMillis() + 5000L
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive) {
-                val tail = _logs.value.takeLast(5).joinToString(" | ").ifBlank { "process exited" }
-                throw IllegalStateException("Xray exited unexpectedly: $tail")
+                val tail = extractConciseError(_logs.value.joinToString("\n"))
+                throw IllegalStateException("Xray exited: $tail")
             }
             if (isPortOpen("127.0.0.1", socksPort, 150)) {
                 appendLog("[nuvix] Official Xray-core ready on 127.0.0.1:$socksPort")
@@ -199,7 +219,7 @@ object XrayCoreManager {
             pb.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
             proc = pb.start()
 
-            val deadline = System.currentTimeMillis() + 3000L
+            val deadline = System.currentTimeMillis() + 4500L
             var ready = false
             while (System.currentTimeMillis() < deadline && proc.isAlive) {
                 if (isPortOpen("127.0.0.1", localPort, 100)) {
@@ -208,9 +228,14 @@ object XrayCoreManager {
                 }
                 Thread.sleep(80L)
             }
-            if (!ready) return -1L
+            if (!ready) {
+                val out = runCatching { proc.inputStream.bufferedReader().readText() }.getOrDefault("")
+                if (out.isNotBlank()) appendLog("[ping-failed] ${extractConciseError(out)}")
+                return -1L
+            }
             probeViaSocks(localPort, "https://www.gstatic.com/generate_204", 5000)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            appendLog("[ping-error] ${e.message ?: "unknown"}")
             -1L
         } finally {
             runCatching { proc?.destroy() }
@@ -236,7 +261,7 @@ object XrayCoreManager {
             })
         }
         root.put("inbounds", JSONArray().put(socksInbound))
-        root.put("log", JSONObject().apply { put("loglevel", "none") })
+        root.put("log", JSONObject().apply { put("loglevel", "warning") })
         root.toString()
     }.getOrNull()
 
