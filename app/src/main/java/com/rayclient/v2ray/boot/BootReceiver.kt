@@ -111,7 +111,7 @@ class BootReceiver : BroadcastReceiver() {
                                     (engine == ResolvedEngine.NPV && SingBoxConfigBuilder.isSingBoxNativeProtocol(targetCfg.protocol))
                                 val payload = if (useSingBox) SingBoxConfigBuilder.build(targetCfg) else targetCfg.xrayJson
                                 val serviceIntent = Intent(appCtx, V2RayVpnService::class.java).apply {
-                                    action = V2RayVpnService.ACTION_CONNECT
+                                    this.action = V2RayVpnService.ACTION_CONNECT
                                     putExtra(V2RayVpnService.EXTRA_XRAY_JSON, payload)
                                     putExtra(V2RayVpnService.EXTRA_REMARK, targetCfg.remark)
                                     putExtra(V2RayVpnService.EXTRA_ENGINE, if (useSingBox) "singbox" else "xray")
