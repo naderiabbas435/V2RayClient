@@ -3,6 +3,7 @@ package com.rayclient.v2ray.boot
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import com.rayclient.v2ray.data.ConfigRepository
 import com.rayclient.v2ray.vpn.EngineResolution
 import com.rayclient.v2ray.vpn.EngineRouter
@@ -109,12 +110,13 @@ class BootReceiver : BroadcastReceiver() {
                                 val useSingBox = engine == ResolvedEngine.SINGBOX ||
                                     (engine == ResolvedEngine.NPV && SingBoxConfigBuilder.isSingBoxNativeProtocol(targetCfg.protocol))
                                 val payload = if (useSingBox) SingBoxConfigBuilder.build(targetCfg) else targetCfg.xrayJson
-                                V2RayVpnService.start(
-                                    context = appCtx,
-                                    xrayJson = payload,
-                                    remark = targetCfg.remark,
-                                    useSingBox = useSingBox
-                                )
+                                val serviceIntent = Intent(appCtx, V2RayVpnService::class.java).apply {
+                                    action = V2RayVpnService.ACTION_CONNECT
+                                    putExtra(V2RayVpnService.EXTRA_XRAY_JSON, payload)
+                                    putExtra(V2RayVpnService.EXTRA_REMARK, targetCfg.remark)
+                                    putExtra(V2RayVpnService.EXTRA_ENGINE, if (useSingBox) "singbox" else "xray")
+                                }
+                                ContextCompat.startForegroundService(appCtx, serviceIntent)
                                 true
                             }
                             ResolvedEngine.TELEGRAM -> false
