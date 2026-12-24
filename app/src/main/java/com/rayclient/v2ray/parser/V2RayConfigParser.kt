@@ -769,14 +769,15 @@ object V2RayConfigParser {
                     val serverName = sni.ifEmpty { wsHost.ifEmpty { host } }
                     if (serverName.isNotEmpty()) put("serverName", serverName)
                     if (fp.isNotEmpty()) put("fingerprint", fp)
-                    if (alpn.isNotEmpty()) put("alpn", JSONArray(alpn.split(",")))
+                    val alpnList = alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
                 })
             }
             when (network) {
                 "ws" -> put("wsSettings", JSONObject().apply {
                     put("path", wsPath.ifEmpty { "/" })
                     if (wsHost.isNotEmpty()) {
-                        put("headers", JSONObject().put("Host", wsHost))
+                        put("host", wsHost)
                     }
                 })
                 "xhttp", "splithttp" -> put("xhttpSettings", JSONObject().apply {
@@ -1122,7 +1123,8 @@ object V2RayConfigParser {
                 "tls" -> put("tlsSettings", JSONObject().apply {
                     if (sni.isNotEmpty()) put("serverName", sni)
                     if (fp.isNotEmpty()) put("fingerprint", fp)
-                    if (alpn.isNotEmpty()) put("alpn", JSONArray(alpn.split(",")))
+                    val alpnList = alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    if (alpnList.isNotEmpty()) put("alpn", JSONArray(alpnList))
                     if (pcs.isNotEmpty()) put("pinnedPeerCertSha256", pcs)
                 })
                 "reality" -> put("realitySettings", JSONObject().apply {
@@ -1139,7 +1141,7 @@ object V2RayConfigParser {
                     put("path", uri.getQueryParameter("path") ?: "/")
                     val wsHost = uri.getQueryParameter("host") ?: ""
                     if (wsHost.isNotEmpty()) {
-                        put("headers", JSONObject().put("Host", wsHost))
+                        put("host", wsHost)
                     }
                 })
                 "httpupgrade" -> put("httpupgradeSettings", JSONObject().apply {

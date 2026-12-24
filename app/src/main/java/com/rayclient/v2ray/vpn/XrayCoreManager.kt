@@ -73,8 +73,13 @@ object XrayCoreManager {
                 it.contains("invalid", ignoreCase = true) ||
                 it.contains("unknown", ignoreCase = true) ||
                 it.contains("cannot", ignoreCase = true)
-        } ?: lines.lastOrNull()
-        return (errorLine ?: "Invalid Xray configuration").take(220)
+        } ?: lines.lastOrNull() ?: return "Invalid Xray configuration"
+        // Strip verbose "Failed to start: main: failed to load config files: [/data/...json] > "
+        val stripped = errorLine
+            .substringAfterLast(" > ")
+            .replace(Regex("Failed to start:\s*main:\s*failed to load config files:\s*\[[^\]]*\]\s*>?\s*"), "")
+            .trim()
+        return (if (stripped.isNotBlank()) stripped else errorLine).take(220)
     }
 
     fun getVersion(context: Context): String {
@@ -94,13 +99,45 @@ object XrayCoreManager {
         }.getOrDefault("Official Xray-core")
     }
 
+    fun normalizeJsonForXray26(rawJson: String): String = runCatching {
+        val root = JSONObject(rawJson)
+        val outbounds = root.optJSONArray("outbounds") ?: return rawJson
+        for (i in 0 until outbounds.length()) {
+            val ob = outbounds.optJSONObject(i) ?: continue
+            val ss = ob.optJSONObject("streamSettings") ?: continue
+            val ws = ss.optJSONObject("wsSettings")
+            if (ws != null) {
+                val headers = ws.optJSONObject("headers")
+                if (headers != null && headers.has("Host") && !ws.has("host")) {
+                    val h = headers.optString("Host", "").trim()
+                    if (h.isNotEmpty()) ws.put("host", h)
+                    headers.remove("Host")
+                    if (headers.length() == 0) ws.remove("headers")
+                }
+            }
+            val tls = ss.optJSONObject("tlsSettings")
+            if (tls != null) {
+                val alpn = tls.optJSONArray("alpn")
+                if (alpn != null) {
+                    val clean = JSONArray()
+                    for (j in 0 until alpn.length()) {
+                        val v = alpn.optString(j, "").trim()
+                        if (v.isNotEmpty()) clean.put(v)
+                    }
+                    if (clean.length() > 0) tls.put("alpn", clean) else tls.remove("alpn")
+                }
+            }
+        }
+        root.toString()
+    }.getOrDefault(rawJson)
+
     fun checkConfig(context: Context, configJson: String): String? {
         val bin = getBinaryPath(context)
         if (!File(bin).exists()) return "Official Xray binary (libxray.so) not found"
         ensureGeoAssets(context)
         val checkFile = File(context.cacheDir, "xray-check-${UUID.randomUUID()}.json")
         return try {
-            checkFile.writeText(configJson)
+            checkFile.writeText(normalizeJsonForXray26(configJson))
             val pb = ProcessBuilder(bin, "run", "-test", "-c", checkFile.absolutePath)
                 .redirectErrorStream(true)
             pb.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
@@ -145,7 +182,7 @@ object XrayCoreManager {
         }
 
         val cfgFile = File(context.filesDir, "xray-active.json")
-        cfgFile.writeText(configJson)
+        cfgFile.writeText(normalizeJsonForXray26(configJson))
 
         val pb = ProcessBuilder(bin, "run", "-c", cfgFile.absolutePath)
             .redirectErrorStream(true)
@@ -213,7 +250,7 @@ object XrayCoreManager {
         val tempFile = File(context.cacheDir, "xray-ping-${UUID.randomUUID()}.json")
         var proc: Process? = null
         return try {
-            tempFile.writeText(probeJson)
+            tempFile.writeText(normalizeJsonForXray26(probeJson))
             val pb = ProcessBuilder(bin, "run", "-c", tempFile.absolutePath)
                 .redirectErrorStream(true)
             pb.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
