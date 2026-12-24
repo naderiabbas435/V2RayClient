@@ -77,7 +77,7 @@ object XrayCoreManager {
         // Strip verbose "Failed to start: main: failed to load config files: [/data/...json] > "
         val stripped = errorLine
             .substringAfterLast(" > ")
-            .replace(Regex("Failed to start:\s*main:\s*failed to load config files:\s*\[[^\]]*\]\s*>?\s*"), "")
+            .replace(Regex("""Failed to start:\s*main:\s*failed to load config files:\s*\[[^\]]*\]\s*>?\s*"""), "")
             .trim()
         return (if (stripped.isNotBlank()) stripped else errorLine).take(220)
     }
