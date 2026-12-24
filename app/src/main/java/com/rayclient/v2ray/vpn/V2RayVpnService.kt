@@ -25,9 +25,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import libv2ray.CoreCallbackHandler
-import libv2ray.CoreController
-import libv2ray.Libv2ray
 import java.io.File
 import kotlin.math.abs
 
@@ -58,7 +55,6 @@ class V2RayVpnService : VpnService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tunInterface: ParcelFileDescriptor? = null
-    private var coreController: CoreController? = null
     private var statsJob: Job? = null
     private var qualityJob: Job? = null
     private var activeXrayJson: String = ""
@@ -108,19 +104,7 @@ class V2RayVpnService : VpnService() {
             if (engine == "singbox") {
                 SingBoxManager.startProcess(this, effectivePayload, V2RayConfigParser.SOCKS_PORT)
             } else {
-                Libv2ray.initCoreEnv(filesDir.absolutePath, "")
-                val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
-                    override fun startup(): Long = 0
-                    override fun shutdown(): Long = 0
-                    override fun onEmitStatus(status: Long, msg: String?): Long {
-                        if (!msg.isNullOrBlank()) {
-                            _statusMessage.value = msg
-                        }
-                        return 0
-                    }
-                })
-                coreController = controller
-                controller.startLoop(effectivePayload, 0)
+                XrayCoreManager.startProcess(this, effectivePayload, V2RayConfigParser.SOCKS_PORT)
             }
 
             val builder = Builder()
@@ -227,7 +211,7 @@ class V2RayVpnService : VpnService() {
                     if (activeEngine == "singbox") {
                         SingBoxManager.measureLiveDelay(V2RayConfigParser.SOCKS_PORT)
                     } else {
-                        coreController?.measureDelay("https://www.gstatic.com/generate_204") ?: -1L
+                        XrayCoreManager.measureLiveDelay(V2RayConfigParser.SOCKS_PORT)
                     }
                 } catch (_: Exception) {
                     -1L
@@ -279,8 +263,7 @@ class V2RayVpnService : VpnService() {
         }
 
         try {
-            coreController?.stopLoop()
-            coreController = null
+            XrayCoreManager.stopProcess()
         } catch (_: Exception) {
         }
 

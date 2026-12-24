@@ -185,7 +185,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import libv2ray.Libv2ray
+import com.rayclient.v2ray.vpn.XrayCoreManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1185,8 +1185,7 @@ fun NuvixApp(
                     } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(target.protocol)) {
                         SingBoxManager.measurePing(context, target)
                     } else {
-                        Libv2ray.initCoreEnv(context.filesDir.absolutePath, "")
-                        Libv2ray.measureOutboundDelay(target.xrayJson, "https://www.gstatic.com/generate_204")
+                        XrayCoreManager.measurePing(context, target.xrayJson)
                     }
                 } catch (_: Exception) {
                     -1L
@@ -1237,7 +1236,7 @@ fun NuvixApp(
 
         pingAllJob = scope.launch(Dispatchers.IO) {
             if (needsXrayCore) {
-                runCatching { Libv2ray.initCoreEnv(context.filesDir.absolutePath, "") }
+                runCatching { XrayCoreManager.ensureGeoAssets(context) }
             }
             val sem = Semaphore(10)
             val resultMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1276,7 +1275,7 @@ fun NuvixApp(
                                         } else if (engineMode == EngineMode.SINGBOX || SingBoxConfigBuilder.isSingBoxNativeProtocol(cfg.protocol)) {
                                             SingBoxManager.measurePing(context, cfg)
                                         } else {
-                                            Libv2ray.measureOutboundDelay(cfg.xrayJson, "https://www.gstatic.com/generate_204")
+                                            XrayCoreManager.measurePing(context, cfg.xrayJson)
                                         }
                                     } catch (_: Exception) {
                                         -1L

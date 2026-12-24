@@ -37,12 +37,93 @@ jobs:
         with:
           go-version: '1.25.x'
 
-      - name: Download libv2ray.aar (AndroidLibXrayLite)
+      - name: Fetch official XTLS/Xray-core (libxray.so + geo assets)
         run: |
-          mkdir -p app/libs
-          curl -fsSL -L -o app/libs/libv2ray.aar \
-            "https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar"
-          ls -lh app/libs/libv2ray.aar
+          python3 - << 'PYEOF'
+          import json, os, shutil, subprocess, urllib.request, zipfile
+          from pathlib import Path
+
+          ws = Path("${{ github.workspace }}")
+          jni_dir = ws / "app/src/main/jniLibs"
+          assets_dir = ws / "app/src/main/assets"
+          assets_dir.mkdir(parents=True, exist_ok=True)
+
+          abis = {
+              "arm64-v8a": (["xray-android-arm64-v8a.zip"], "arm64", "aarch64-linux-android24-clang"),
+              "armeabi-v7a": (["xray-android-arm32-v7a.zip", "xray-android-armv7.zip"], "arm", "armv7a-linux-androideabi24-clang"),
+              "x86_64": (["xray-android-amd64.zip"], "amd64", "x86_64-linux-android24-clang"),
+          }
+
+          latest_tag = None
+          downloaded = set()
+          geo_extracted = False
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/XTLS/Xray-core/releases/latest",
+                  headers={"Accept": "application/vnd.github+json", "User-Agent": "NuvixVPN-CI"}
+              )
+              with urllib.request.urlopen(req, timeout=25) as resp:
+                  rel = json.loads(resp.read().decode("utf-8"))
+              latest_tag = rel.get("tag_name")
+              print(f"Latest official XTLS/Xray-core release: {latest_tag}")
+              assets = {a["name"].lower(): a["browser_download_url"] for a in rel.get("assets", [])}
+              for abi, (candidates, _, _) in abis.items():
+                  url = next((assets[c] for c in candidates if c in assets), None)
+                  if not url:
+                      print(f"No prebuilt zip for {abi} in {latest_tag}; will build from official XTLS tag.")
+                      continue
+                  zpath = Path(f"/tmp/xray-{abi}.zip")
+                  urllib.request.urlretrieve(url, zpath)
+                  with zipfile.ZipFile(zpath, "r") as zf:
+                      for member in zf.namelist():
+                          base = os.path.basename(member)
+                          if base == "xray":
+                              out = jni_dir / abi / "libxray.so"
+                              out.parent.mkdir(parents=True, exist_ok=True)
+                              with zf.open(member) as src, open(out, "wb") as dst:
+                                  shutil.copyfileobj(src, dst)
+                              os.chmod(out, 0o755)
+                              downloaded.add(abi)
+                              print(f"Downloaded official Xray-core for {abi}: {out.stat().st_size} bytes")
+                          elif not geo_extracted and base in ("geoip.dat", "geosite.dat"):
+                              out = assets_dir / base
+                              with zf.open(member) as src, open(out, "wb") as dst:
+                                  shutil.copyfileobj(src, dst)
+                              print(f"Extracted official {base}: {out.stat().st_size} bytes")
+                      if (assets_dir / "geoip.dat").exists() and (assets_dir / "geosite.dat").exists():
+                          geo_extracted = True
+          except Exception as e:
+              print(f"Official Xray release fetch fallback triggered: {e}")
+
+          missing = [abi for abi in abis if abi not in downloaded]
+          if missing:
+              src_dir = Path("/tmp/xray-core-src")
+              if not src_dir.exists():
+                  clone_cmd = ["git", "clone", "--depth", "1"]
+                  if latest_tag:
+                      clone_cmd += ["--branch", latest_tag]
+                  clone_cmd += ["https://github.com/XTLS/Xray-core.git", str(src_dir)]
+                  subprocess.check_call(clone_cmd)
+              ndk_bin = Path("${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+              for abi in missing:
+                  _, goarch, cc_name = abis[abi]
+                  out = jni_dir / abi / "libxray.so"
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  env = os.environ.copy()
+                  env["GOOS"] = "android"
+                  env["GOARCH"] = goarch
+                  env["CGO_ENABLED"] = "1"
+                  env["CC"] = str(ndk_bin / cc_name)
+                  if goarch == "arm":
+                      env["GOARM"] = "7"
+                  subprocess.check_call(
+                      ["go", "build", "-trimpath", "-ldflags", "-s -w -buildid=", "-o", str(out), "./main"],
+                      cwd=str(src_dir),
+                      env=env,
+                  )
+                  os.chmod(out, 0o755)
+                  print(f"Built official XTLS/Xray-core from source for {abi}: {out.stat().st_size} bytes")
+          PYEOF
 
       - name: Fetch or build libsingbox.so (sing-box core)
         run: |
