@@ -104,6 +104,90 @@ object XrayCoreManager {
         val outbounds = root.optJSONArray("outbounds") ?: return rawJson
         for (i in 0 until outbounds.length()) {
             val ob = outbounds.optJSONObject(i) ?: continue
+            val proto = ob.optString("protocol", "").lowercase()
+            val settings = ob.optJSONObject("settings")
+
+            // Migrate Xray 26.12.22 removed "settings.vnext" / "settings.servers" -> flat "settings"
+            if (settings != null) {
+                when (proto) {
+                    "vless" -> {
+                        val vnext = settings.optJSONArray("vnext")?.optJSONObject(0)
+                        if (vnext != null) {
+                            val flat = JSONObject()
+                            flat.put("address", vnext.optString("address"))
+                            flat.put("port", vnext.optInt("port"))
+                            val user = vnext.optJSONArray("users")?.optJSONObject(0)
+                            if (user != null) {
+                                flat.put("id", user.optString("id"))
+                                val enc = user.optString("encryption", "none")
+                                if (enc.isNotEmpty()) flat.put("encryption", enc)
+                                val flow = user.optString("flow", "")
+                                if (flow.isNotEmpty()) flat.put("flow", flow)
+                                if (user.has("level")) flat.put("level", user.optInt("level", 0))
+                            }
+                            ob.put("settings", flat)
+                        }
+                    }
+                    "vmess" -> {
+                        val vnext = settings.optJSONArray("vnext")?.optJSONObject(0)
+                        if (vnext != null) {
+                            val flat = JSONObject()
+                            flat.put("address", vnext.optString("address"))
+                            flat.put("port", vnext.optInt("port"))
+                            val user = vnext.optJSONArray("users")?.optJSONObject(0)
+                            if (user != null) {
+                                flat.put("id", user.optString("id"))
+                                val sec = user.optString("security", "auto")
+                                if (sec.isNotEmpty()) flat.put("security", sec)
+                                if (user.has("level")) flat.put("level", user.optInt("level", 0))
+                            }
+                            ob.put("settings", flat)
+                        }
+                    }
+                    "trojan" -> {
+                        val srv = settings.optJSONArray("servers")?.optJSONObject(0)
+                        if (srv != null) {
+                            val flat = JSONObject()
+                            flat.put("address", srv.optString("address"))
+                            flat.put("port", srv.optInt("port"))
+                            flat.put("password", srv.optString("password"))
+                            if (srv.has("level")) flat.put("level", srv.optInt("level", 0))
+                            ob.put("settings", flat)
+                        }
+                    }
+                    "shadowsocks" -> {
+                        val srv = settings.optJSONArray("servers")?.optJSONObject(0)
+                        if (srv != null) {
+                            val flat = JSONObject()
+                            flat.put("address", srv.optString("address"))
+                            flat.put("port", srv.optInt("port"))
+                            flat.put("method", srv.optString("method"))
+                            flat.put("password", srv.optString("password"))
+                            if (srv.has("level")) flat.put("level", srv.optInt("level", 0))
+                            ob.put("settings", flat)
+                        }
+                    }
+                    "socks" -> {
+                        val srv = settings.optJSONArray("servers")?.optJSONObject(0)
+                        if (srv != null) {
+                            val flat = JSONObject()
+                            flat.put("address", srv.optString("address"))
+                            flat.put("port", srv.optInt("port"))
+                            val user = srv.optJSONArray("users")?.optJSONObject(0)
+                            if (user != null) {
+                                val u = user.optString("user", "")
+                                val p = user.optString("pass", "")
+                                if (u.isNotEmpty()) flat.put("user", u)
+                                if (p.isNotEmpty()) flat.put("pass", p)
+                            }
+                            if (srv.has("level")) flat.put("level", srv.optInt("level", 0))
+                            ob.put("settings", flat)
+                        }
+                    }
+                }
+            }
+
+            // Normalize WS host and TLS ALPN
             val ss = ob.optJSONObject("streamSettings") ?: continue
             val ws = ss.optJSONObject("wsSettings")
             if (ws != null) {
