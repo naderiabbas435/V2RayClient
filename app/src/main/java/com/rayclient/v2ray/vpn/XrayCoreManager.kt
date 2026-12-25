@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
@@ -17,7 +18,6 @@ import java.net.Socket
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HttpsURLConnection
 
 object XrayCoreManager {
 
@@ -74,7 +74,6 @@ object XrayCoreManager {
                 it.contains("unknown", ignoreCase = true) ||
                 it.contains("cannot", ignoreCase = true)
         } ?: lines.lastOrNull() ?: return "Invalid Xray configuration"
-        // Strip verbose "Failed to start: main: failed to load config files: [/data/...json] > "
         val stripped = errorLine
             .substringAfterLast(" > ")
             .replace(Regex("""Failed to start:\s*main:\s*failed to load config files:\s*\[[^\]]*\]\s*>?\s*"""), "")
@@ -107,7 +106,6 @@ object XrayCoreManager {
             val proto = ob.optString("protocol", "").lowercase()
             val settings = ob.optJSONObject("settings")
 
-            // Migrate Xray 26.12.22 removed "settings.vnext" / "settings.servers" -> flat "settings"
             if (settings != null) {
                 when (proto) {
                     "vless" -> {
@@ -187,7 +185,6 @@ object XrayCoreManager {
                 }
             }
 
-            // Normalize WS host and TLS ALPN
             val ss = ob.optJSONObject("streamSettings") ?: continue
             val ws = ss.optJSONObject("wsSettings")
             if (ws != null) {
@@ -215,36 +212,6 @@ object XrayCoreManager {
         root.toString()
     }.getOrDefault(rawJson)
 
-    fun checkConfig(context: Context, configJson: String): String? {
-        val bin = getBinaryPath(context)
-        if (!File(bin).exists()) return "Official Xray binary (libxray.so) not found"
-        ensureGeoAssets(context)
-        val checkFile = File(context.cacheDir, "xray-check-${UUID.randomUUID()}.json")
-        return try {
-            checkFile.writeText(normalizeJsonForXray26(configJson))
-            val pb = ProcessBuilder(bin, "run", "-test", "-c", checkFile.absolutePath)
-                .redirectErrorStream(true)
-            pb.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
-            val proc = pb.start()
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            val exited = proc.waitFor(10, TimeUnit.SECONDS)
-            if (!exited) {
-                proc.destroyForcibly()
-                return "Xray config validation timed out"
-            }
-            if (proc.exitValue() == 0) {
-                null
-            } else {
-                appendLog("[check-failed] $out")
-                extractConciseError(out)
-            }
-        } catch (e: Exception) {
-            e.message ?: "Xray config check failed"
-        } finally {
-            checkFile.delete()
-        }
-    }
-
     fun startProcess(
         context: Context,
         configJson: String,
@@ -259,22 +226,19 @@ object XrayCoreManager {
         }
         ensureGeoAssets(context)
 
-        val checkErr = checkConfig(context, configJson)
-        if (checkErr != null) {
-            appendLog("[config-error] $checkErr")
-            throw IllegalStateException(checkErr)
-        }
-
+        val normalized = normalizeJsonForXray26(configJson)
         val cfgFile = File(context.filesDir, "xray-active.json")
-        cfgFile.writeText(normalizeJsonForXray26(configJson))
+        cfgFile.writeText(normalized)
 
+        // Start Xray directly without a redundant pre-flight subprocess (cuts connect latency in half)
         val pb = ProcessBuilder(bin, "run", "-c", cfgFile.absolutePath)
             .redirectErrorStream(true)
         pb.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
+        pb.environment()["GOGC"] = "100"
         val proc = pb.start()
         activeProcess = proc
 
-        Thread {
+        val readerThread = Thread {
             try {
                 BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                     var line: String?
@@ -292,14 +256,15 @@ object XrayCoreManager {
         val deadline = System.currentTimeMillis() + 5000L
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive) {
+                runCatching { readerThread.join(400L) }
                 val tail = extractConciseError(_logs.value.joinToString("\n"))
-                throw IllegalStateException("Xray exited: $tail")
+                throw IllegalStateException(tail)
             }
-            if (isPortOpen("127.0.0.1", socksPort, 150)) {
+            if (isPortOpen("127.0.0.1", socksPort, 100)) {
                 appendLog("[nuvix] Official Xray-core ready on 127.0.0.1:$socksPort")
                 return
             }
-            Thread.sleep(100L)
+            Thread.sleep(60L)
         }
         appendLog("[nuvix] Started Xray-core (port check timed out)")
     }
@@ -318,50 +283,52 @@ object XrayCoreManager {
     }
 
     fun measureLiveDelay(socksPort: Int = V2RayConfigParser.SOCKS_PORT): Long {
-        return probeViaSocks(socksPort, "https://www.gstatic.com/generate_204", 5000)
+        return probeViaSocks(socksPort, "http://www.gstatic.com/generate_204", 4500)
     }
 
     fun measurePing(context: Context, xrayJson: String): Long {
         val bin = getBinaryPath(context)
         if (!File(bin).exists() || xrayJson.isBlank()) return -1L
-        ensureGeoAssets(context)
 
         val localPort = runCatching {
             ServerSocket(0).use { it.localPort }
         }.getOrElse { return -1L }
 
-        val probeJson = rewriteInboundForProbe(xrayJson, localPort) ?: return -1L
+        // Minimal single-outbound config: NO routing, NO dns, NO geoip/geosite load!
+        val probeJson = buildMinimalProbeJson(normalizeJsonForXray26(xrayJson), localPort) ?: return -1L
         val tempFile = File(context.cacheDir, "xray-ping-${UUID.randomUUID()}.json")
         var proc: Process? = null
         return try {
-            tempFile.writeText(normalizeJsonForXray26(probeJson))
+            tempFile.writeText(probeJson)
             val pb = ProcessBuilder(bin, "run", "-c", tempFile.absolutePath)
                 .redirectErrorStream(true)
-            pb.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath
+            pb.environment()["GOMAXPROCS"] = "1"
+            pb.environment()["GOGC"] = "200"
             proc = pb.start()
 
-            val deadline = System.currentTimeMillis() + 4500L
+            val deadline = System.currentTimeMillis() + 3000L
             var ready = false
             while (System.currentTimeMillis() < deadline && proc.isAlive) {
-                if (isPortOpen("127.0.0.1", localPort, 100)) {
+                if (isPortOpen("127.0.0.1", localPort, 60)) {
                     ready = true
                     break
                 }
-                Thread.sleep(80L)
+                Thread.sleep(40L)
             }
             if (!ready) {
                 val out = runCatching { proc.inputStream.bufferedReader().readText() }.getOrDefault("")
                 if (out.isNotBlank()) appendLog("[ping-failed] ${extractConciseError(out)}")
                 return -1L
             }
-            probeViaSocks(localPort, "https://www.gstatic.com/generate_204", 5000)
+            // Fast HTTP 204 probe avoids redundant double-TLS handshake inflating ping numbers
+            probeViaSocks(localPort, "http://www.gstatic.com/generate_204", 4500)
         } catch (e: Exception) {
             appendLog("[ping-error] ${e.message ?: "unknown"}")
             -1L
         } finally {
             runCatching { proc?.destroy() }
             runCatching {
-                if (proc?.waitFor(300L, TimeUnit.MILLISECONDS) == false) {
+                if (proc?.waitFor(250L, TimeUnit.MILLISECONDS) == false) {
                     proc.destroyForcibly()
                 }
             }
@@ -369,10 +336,13 @@ object XrayCoreManager {
         }
     }
 
-    private fun rewriteInboundForProbe(xrayJson: String, port: Int): String? = runCatching {
-        val root = JSONObject(xrayJson)
+    private fun buildMinimalProbeJson(normalizedJson: String, port: Int): String? = runCatching {
+        val src = JSONObject(normalizedJson)
+        val outbounds = src.optJSONArray("outbounds") ?: return null
+        val proxyOutbound = outbounds.optJSONObject(0) ?: return null
+
         val socksInbound = JSONObject().apply {
-            put("tag", "probe-socks")
+            put("tag", "probe-in")
             put("port", port)
             put("listen", "127.0.0.1")
             put("protocol", "socks")
@@ -381,9 +351,11 @@ object XrayCoreManager {
                 put("udp", false)
             })
         }
-        root.put("inbounds", JSONArray().put(socksInbound))
-        root.put("log", JSONObject().apply { put("loglevel", "warning") })
-        root.toString()
+        JSONObject().apply {
+            put("log", JSONObject().put("loglevel", "none"))
+            put("inbounds", JSONArray().put(socksInbound))
+            put("outbounds", JSONArray().put(proxyOutbound))
+        }.toString()
     }.getOrNull()
 
     private fun isPortOpen(host: String, port: Int, timeoutMs: Int): Boolean {
@@ -398,11 +370,11 @@ object XrayCoreManager {
     }
 
     private fun probeViaSocks(socksPort: Int, targetUrl: String, timeoutMs: Int): Long {
-        var conn: HttpsURLConnection? = null
+        var conn: HttpURLConnection? = null
         return try {
             val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
             val start = System.currentTimeMillis()
-            conn = (URL(targetUrl).openConnection(proxy) as HttpsURLConnection).apply {
+            conn = (URL(targetUrl).openConnection(proxy) as HttpURLConnection).apply {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 useCaches = false

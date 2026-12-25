@@ -1174,7 +1174,7 @@ fun NuvixApp(
         if (testingIds.contains(target.id)) return
         testingIds = testingIds + target.id
         scope.launch(Dispatchers.IO) {
-            val delayMs = withTimeoutOrNull(3000L) {
+            val delayMs = withTimeoutOrNull(7000L) {
                 try {
                     if (TelegramProxyHelper.isTelegramCapable(target)) {
                         TelegramProxyHelper.measurePing(target)
@@ -1238,7 +1238,7 @@ fun NuvixApp(
             if (needsXrayCore) {
                 runCatching { XrayCoreManager.ensureGeoAssets(context) }
             }
-            val sem = Semaphore(10)
+            val sem = Semaphore(4)
             val resultMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
             val doneIds = java.util.Collections.synchronizedSet(HashSet<String>())
             val dirty = java.util.concurrent.atomic.AtomicBoolean(false)
