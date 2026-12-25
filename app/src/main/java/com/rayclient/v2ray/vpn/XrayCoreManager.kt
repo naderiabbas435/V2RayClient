@@ -10,12 +10,12 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
-import java.net.HttpURLConnection
+import java.io.BufferedInputStream
+import java.io.DataInputStream
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URL
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -283,7 +283,14 @@ object XrayCoreManager {
     }
 
     fun measureLiveDelay(socksPort: Int = V2RayConfigParser.SOCKS_PORT): Long {
-        return probeViaSocks(socksPort, "http://www.gstatic.com/generate_204", 4500)
+        return probeViaRawSocks5(
+            socksPort = socksPort,
+            targetHost = "www.gstatic.com",
+            targetPort = 80,
+            path = "/generate_204",
+            timeoutMs = 4500,
+            warmKeepAlive = true
+        )
     }
 
     fun measurePing(context: Context, xrayJson: String): Long {
@@ -313,22 +320,29 @@ object XrayCoreManager {
                     ready = true
                     break
                 }
-                Thread.sleep(40L)
+                Thread.sleep(35L)
             }
             if (!ready) {
                 val out = runCatching { proc.inputStream.bufferedReader().readText() }.getOrDefault("")
                 if (out.isNotBlank()) appendLog("[ping-failed] ${extractConciseError(out)}")
                 return -1L
             }
-            // Fast HTTP 204 probe avoids redundant double-TLS handshake inflating ping numbers
-            probeViaSocks(localPort, "http://www.gstatic.com/generate_204", 4500)
+            // Raw SOCKS5 with ATYP=0x03 (remote DNS inside Xray) + keep-alive warm RTT
+            probeViaRawSocks5(
+                socksPort = localPort,
+                targetHost = "www.gstatic.com",
+                targetPort = 80,
+                path = "/generate_204",
+                timeoutMs = 4500,
+                warmKeepAlive = true
+            )
         } catch (e: Exception) {
             appendLog("[ping-error] ${e.message ?: "unknown"}")
             -1L
         } finally {
             runCatching { proc?.destroy() }
             runCatching {
-                if (proc?.waitFor(250L, TimeUnit.MILLISECONDS) == false) {
+                if (proc?.waitFor(200L, TimeUnit.MILLISECONDS) == false) {
                     proc.destroyForcibly()
                 }
             }
@@ -339,7 +353,16 @@ object XrayCoreManager {
     private fun buildMinimalProbeJson(normalizedJson: String, port: Int): String? = runCatching {
         val src = JSONObject(normalizedJson)
         val outbounds = src.optJSONArray("outbounds") ?: return null
-        val proxyOutbound = outbounds.optJSONObject(0) ?: return null
+        var proxyOutbound: JSONObject? = null
+        for (i in 0 until outbounds.length()) {
+            val ob = outbounds.optJSONObject(i) ?: continue
+            val proto = ob.optString("protocol", "").lowercase()
+            if (proto !in listOf("freedom", "blackhole", "dns")) {
+                proxyOutbound = ob
+                break
+            }
+        }
+        val selected = proxyOutbound ?: outbounds.optJSONObject(0) ?: return null
 
         val socksInbound = JSONObject().apply {
             put("tag", "probe-in")
@@ -354,7 +377,7 @@ object XrayCoreManager {
         JSONObject().apply {
             put("log", JSONObject().put("loglevel", "none"))
             put("inbounds", JSONArray().put(socksInbound))
-            put("outbounds", JSONArray().put(proxyOutbound))
+            put("outbounds", JSONArray().put(selected))
         }.toString()
     }.getOrNull()
 
@@ -369,24 +392,136 @@ object XrayCoreManager {
         }
     }
 
-    private fun probeViaSocks(socksPort: Int, targetUrl: String, timeoutMs: Int): Long {
-        var conn: HttpURLConnection? = null
+    /**
+     * Raw SOCKS5 client using ATYP=0x03 (domain name) so Xray ALWAYS resolves DNS remotely
+     * instead of Android Java SocksSocketImpl resolving locally on poisoned/filtered DNS.
+     * When warmKeepAlive=true, measures the second HTTP 204 round-trip over the same tunnel
+     * to report true 1-RTT latency rather than inflated cold-handshake time.
+     */
+    private fun probeViaRawSocks5(
+        socksPort: Int,
+        targetHost: String,
+        targetPort: Int,
+        path: String,
+        timeoutMs: Int,
+        warmKeepAlive: Boolean
+    ): Long {
         return try {
-            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
-            val start = System.currentTimeMillis()
-            conn = (URL(targetUrl).openConnection(proxy) as HttpURLConnection).apply {
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                useCaches = false
-                instanceFollowRedirects = false
-                requestMethod = "GET"
+            Socket().use { socket ->
+                socket.tcpNoDelay = true
+                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress("127.0.0.1", socksPort), timeoutMs)
+
+                val out = socket.getOutputStream()
+                val inp = DataInputStream(BufferedInputStream(socket.getInputStream()))
+
+                // SOCKS5 Greeting: VER=5, NMETHODS=1, METHOD=0 (no auth)
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                val gVer = inp.readUnsignedByte()
+                val gMethod = inp.readUnsignedByte()
+                if (gVer != 0x05 || gMethod != 0x00) return -1L
+
+                // SOCKS5 CONNECT with ATYP=0x03 (domain string, zero local DNS)
+                val hostBytes = targetHost.toByteArray(StandardCharsets.US_ASCII)
+                val req = ByteArray(7 + hostBytes.size)
+                req[0] = 0x05
+                req[1] = 0x01 // CONNECT
+                req[2] = 0x00 // RSV
+                req[3] = 0x03 // DOMAINNAME
+                req[4] = hostBytes.size.toByte()
+                System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
+                req[5 + hostBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
+                req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
+                out.write(req)
+                out.flush()
+
+                val rVer = inp.readUnsignedByte()
+                val rRep = inp.readUnsignedByte()
+                inp.readUnsignedByte() // RSV
+                val atyp = inp.readUnsignedByte()
+                if (rVer != 0x05 || rRep != 0x00) return -1L
+
+                // Consume bound address + port
+                when (atyp) {
+                    0x01 -> inp.skipBytes(4 + 2)
+                    0x03 -> {
+                        val len = inp.readUnsignedByte()
+                        inp.skipBytes(len + 2)
+                    }
+                    0x04 -> inp.skipBytes(16 + 2)
+                    else -> return -1L
+                }
+
+                val httpReq = (
+                    "GET $path HTTP/1.1\r\n" +
+                    "Host: $targetHost\r\n" +
+                    "User-Agent: curl/8.0\r\n" +
+                    "Connection: ${if (warmKeepAlive) "keep-alive" else "close"}\r\n\r\n"
+                ).toByteArray(StandardCharsets.US_ASCII)
+
+                val firstStart = System.currentTimeMillis()
+                out.write(httpReq)
+                out.flush()
+                val firstOk = readHttpStatusAndDrain(inp)
+                if (!firstOk) return -1L
+                val firstRtt = (System.currentTimeMillis() - firstStart).coerceAtLeast(1L)
+
+                if (!warmKeepAlive) return firstRtt
+
+                // Second request over the already-established tunnel = true 1-RTT latency
+                return try {
+                    val secondStart = System.currentTimeMillis()
+                    out.write(httpReq)
+                    out.flush()
+                    if (readHttpStatusAndDrain(inp)) {
+                        (System.currentTimeMillis() - secondStart).coerceAtLeast(1L)
+                    } else {
+                        firstRtt
+                    }
+                } catch (_: Exception) {
+                    firstRtt
+                }
             }
-            val code = conn.responseCode
-            if (code in 200..399) (System.currentTimeMillis() - start).coerceAtLeast(1L) else -1L
         } catch (_: Exception) {
             -1L
-        } finally {
-            runCatching { conn?.disconnect() }
         }
+    }
+
+    private fun readHttpStatusAndDrain(inp: DataInputStream): Boolean {
+        val lineBuf = StringBuilder(128)
+        var statusLine: String? = null
+        var contentLength = 0
+        while (true) {
+            lineBuf.setLength(0)
+            var prev = -1
+            while (true) {
+                val b = inp.read()
+                if (b == -1) return false
+                if (b == '\n'.code) {
+                    if (prev == '\r'.code && lineBuf.isNotEmpty()) {
+                        lineBuf.setLength(lineBuf.length - 1)
+                    }
+                    break
+                }
+                lineBuf.append(b.toChar())
+                prev = b
+                if (lineBuf.length > 4096) return false
+            }
+            val line = lineBuf.toString()
+            if (statusLine == null) {
+                statusLine = line
+                if (!line.startsWith("HTTP/")) return false
+            } else if (line.isEmpty()) {
+                break
+            } else if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+            }
+        }
+        if (contentLength > 0 && contentLength <= 65536) {
+            inp.skipBytes(contentLength)
+        }
+        val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: return false
+        return code in 200..399
     }
 }

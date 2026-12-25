@@ -1,0 +1,346 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Accept Android SDK Licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27d
+          add-to-path: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+
+      - name: Fetch official XTLS/Xray-core (libxray.so + geo assets)
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, shutil, subprocess, urllib.request, zipfile
+          from pathlib import Path
+
+          ws = Path("${{ github.workspace }}")
+          jni_dir = ws / "app/src/main/jniLibs"
+          assets_dir = ws / "app/src/main/assets"
+          assets_dir.mkdir(parents=True, exist_ok=True)
+
+          abis = {
+              "arm64-v8a": (["xray-android-arm64-v8a.zip"], "arm64", "aarch64-linux-android24-clang"),
+              "armeabi-v7a": (["xray-android-arm32-v7a.zip", "xray-android-armv7.zip"], "arm", "armv7a-linux-androideabi24-clang"),
+              "x86_64": (["xray-android-amd64.zip"], "amd64", "x86_64-linux-android24-clang"),
+          }
+
+          latest_tag = None
+          downloaded = set()
+          geo_extracted = False
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/XTLS/Xray-core/releases/latest",
+                  headers={"Accept": "application/vnd.github+json", "User-Agent": "NuvixVPN-CI"}
+              )
+              with urllib.request.urlopen(req, timeout=25) as resp:
+                  rel = json.loads(resp.read().decode("utf-8"))
+              latest_tag = rel.get("tag_name")
+              print(f"Latest official XTLS/Xray-core release: {latest_tag}")
+              assets = {a["name"].lower(): a["browser_download_url"] for a in rel.get("assets", [])}
+              for abi, (candidates, _, _) in abis.items():
+                  url = next((assets[c] for c in candidates if c in assets), None)
+                  if not url:
+                      print(f"No prebuilt zip for {abi} in {latest_tag}; will build from official XTLS tag.")
+                      continue
+                  zpath = Path(f"/tmp/xray-{abi}.zip")
+                  urllib.request.urlretrieve(url, zpath)
+                  with zipfile.ZipFile(zpath, "r") as zf:
+                      for member in zf.namelist():
+                          base = os.path.basename(member)
+                          if base == "xray":
+                              out = jni_dir / abi / "libxray.so"
+                              out.parent.mkdir(parents=True, exist_ok=True)
+                              with zf.open(member) as src, open(out, "wb") as dst:
+                                  shutil.copyfileobj(src, dst)
+                              os.chmod(out, 0o755)
+                              downloaded.add(abi)
+                              print(f"Downloaded official Xray-core for {abi}: {out.stat().st_size} bytes")
+                          elif not geo_extracted and base in ("geoip.dat", "geosite.dat"):
+                              out = assets_dir / base
+                              with zf.open(member) as src, open(out, "wb") as dst:
+                                  shutil.copyfileobj(src, dst)
+                              print(f"Extracted official {base}: {out.stat().st_size} bytes")
+                      if (assets_dir / "geoip.dat").exists() and (assets_dir / "geosite.dat").exists():
+                          geo_extracted = True
+          except Exception as e:
+              print(f"Official Xray release fetch fallback triggered: {e}")
+
+          missing = [abi for abi in abis if abi not in downloaded]
+          if missing:
+              src_dir = Path("/tmp/xray-core-src")
+              if not src_dir.exists():
+                  clone_cmd = ["git", "clone", "--depth", "1"]
+                  if latest_tag:
+                      clone_cmd += ["--branch", latest_tag]
+                  clone_cmd += ["https://github.com/XTLS/Xray-core.git", str(src_dir)]
+                  subprocess.check_call(clone_cmd)
+              ndk_bin = Path("${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+              for abi in missing:
+                  _, goarch, cc_name = abis[abi]
+                  out = jni_dir / abi / "libxray.so"
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  env = os.environ.copy()
+                  env["GOOS"] = "android"
+                  env["GOARCH"] = goarch
+                  env["CGO_ENABLED"] = "1"
+                  env["CC"] = str(ndk_bin / cc_name)
+                  if goarch == "arm":
+                      env["GOARM"] = "7"
+                  subprocess.check_call(
+                      ["go", "build", "-trimpath", "-ldflags", "-s -w -buildid= -checklinkname=0", "-o", str(out), "./main"],
+                      cwd=str(src_dir),
+                      env=env,
+                  )
+                  os.chmod(out, 0o755)
+                  print(f"Built official XTLS/Xray-core from source for {abi}: {out.stat().st_size} bytes")
+          PYEOF
+
+      - name: Fetch or build libsingbox.so (sing-box core)
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, shutil, subprocess, tarfile, urllib.request
+          from pathlib import Path
+
+          jni_dir = Path("${{ github.workspace }}/app/src/main/jniLibs")
+          abis = {
+              "arm64-v8a": ("android-arm64", "arm64", "aarch64-linux-android24-clang"),
+              "armeabi-v7a": ("android-armv7", "arm", "armv7a-linux-androideabi24-clang"),
+              "x86_64": ("android-amd64", "amd64", "x86_64-linux-android24-clang"),
+          }
+
+          downloaded = set()
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/SagerNet/sing-box/releases/latest",
+                  headers={"Accept": "application/vnd.github+json", "User-Agent": "NuvixVPN-CI"}
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  rel = json.loads(resp.read().decode("utf-8"))
+              assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+              for abi, (suffix, _, _) in abis.items():
+                  match = next((url for name, url in assets.items() if suffix in name and name.endswith(".tar.gz")), None)
+                  if match:
+                      tgz = Path(f"/tmp/singbox-{abi}.tar.gz")
+                      urllib.request.urlretrieve(match, tgz)
+                      with tarfile.open(tgz, "r:gz") as tf:
+                          for m in tf.getmembers():
+                              if m.isfile() and m.name.endswith("/sing-box"):
+                                  out = jni_dir / abi / "libsingbox.so"
+                                  out.parent.mkdir(parents=True, exist_ok=True)
+                                  with tf.extractfile(m) as src, open(out, "wb") as dst:
+                                      shutil.copyfileobj(src, dst)
+                                  os.chmod(out, 0o755)
+                                  downloaded.add(abi)
+                                  print(f"Downloaded official sing-box for {abi}: {out.stat().st_size} bytes")
+                                  break
+          except Exception as e:
+              print(f"Official release download fallback triggered: {e}")
+
+          missing = [abi for abi in abis if abi not in downloaded]
+          if missing:
+              sb_dir = Path("/tmp/sing-box-src")
+              if not sb_dir.exists():
+                  subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/SagerNet/sing-box.git", str(sb_dir)])
+              ndk_bin = Path("${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+              tags = "with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api"
+              for abi in missing:
+                  _, goarch, cc_name = abis[abi]
+                  out = jni_dir / abi / "libsingbox.so"
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  env = os.environ.copy()
+                  env["GOOS"] = "android"
+                  env["GOARCH"] = goarch
+                  env["CGO_ENABLED"] = "1"
+                  env["CC"] = str(ndk_bin / cc_name)
+                  if goarch == "arm":
+                      env["GOARM"] = "7"
+                  subprocess.check_call(
+                      ["go", "build", "-trimpath", "-ldflags", "-s -w -buildid=", "-tags", tags, "-o", str(out), "./cmd/sing-box"],
+                      cwd=str(sb_dir),
+                      env=env,
+                  )
+                  os.chmod(out, 0o755)
+                  print(f"Built sing-box from source for {abi}: {out.stat().st_size} bytes")
+          PYEOF
+
+      - name: Build hev-socks5-tunnel native libraries
+        run: |
+          git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
+          mkdir -p /tmp/hev-build/jni
+          cp -r /tmp/hev-socks5-tunnel/* /tmp/hev-build/jni/
+          cd /tmp/hev-build
+          "${{ steps.setup-ndk.outputs.ndk-path }}/ndk-build" \
+            NDK_PROJECT_PATH=. \
+            APP_BUILD_SCRIPT=jni/Android.mk \
+            NDK_APPLICATION_MK=jni/Application.mk \
+            APP_ABI="arm64-v8a armeabi-v7a x86_64" \
+            -j$(nproc)
+          mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
+          cp -r libs/* "${GITHUB_WORKSPACE}/app/src/main/jniLibs/"
+          ls -R "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
+
+      - name: Fetch and patch vpnLib (ics-openvpn v0.7.69)
+        run: |
+          rm -rf vpnLib
+          git clone --depth 1 https://github.com/hoang-rio/vpnLib.git vpnLib
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          import re
+
+          p = Path("vpnLib/build.gradle")
+          txt = p.read_text(encoding="utf-8")
+          txt = txt.replace("compileSdk = project.ext.compileSdkVersion", "compileSdk = 37")
+          txt = txt.replace("minSdkVersion project.ext.minSdkVersion", "minSdk 26")
+          txt = txt.replace("targetSdkVersion project.ext.targetSdkVersion", "targetSdk 35")
+          p.write_text(txt, encoding="utf-8")
+          print("Patched vpnLib/build.gradle")
+
+          # Keep OpenVPNService foreground alive with Nuvix's unified notification (ID 1001, ic_stat_nuvix),
+          # and NEVER let ics-openvpn overwrite or post its own "OpenVPN - ..." notification.
+          svc = Path("vpnLib/src/main/java/de/blinkt/openvpn/core/OpenVPNService.java")
+          if svc.exists():
+              s = svc.read_text(encoding="utf-8")
+              orig_brace = s.count("{") - s.count("}")
+
+              class_m = re.search(r'public\s+class\s+OpenVPNService[^{]*\{', s)
+              if class_m:
+                  insert_at = class_m.end()
+                  s = s[:insert_at] + "\n    private volatile boolean nuvixFgStarted = false;\n" + s[insert_at:]
+
+              show_guard = """
+                  if (!nuvixFgStarted) {
+                      nuvixFgStarted = true;
+                      try {
+                          android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                          if (android.os.Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel("nuvix_vpn_status") == null) {
+                              android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                                      "nuvix_vpn_status",
+                                      "Nuvix VPN Status",
+                                      android.app.NotificationManager.IMPORTANCE_LOW
+                              );
+                              ch.setShowBadge(false);
+                              ch.setSound(null, null);
+                              nm.createNotificationChannel(ch);
+                          }
+                          android.app.Notification.Builder nb = (android.os.Build.VERSION.SDK_INT >= 26)
+                                  ? new android.app.Notification.Builder(this, "nuvix_vpn_status")
+                                  : new android.app.Notification.Builder(this);
+                          int iconRes = getResources().getIdentifier("ic_stat_nuvix", "drawable", getPackageName());
+                          nb.setSmallIcon(iconRes != 0 ? iconRes : getApplicationInfo().icon)
+                            .setContentTitle("Nuvix VPN • OPENVPN")
+                            .setContentText("Connecting...")
+                            .setOngoing(true)
+                            .setOnlyAlertOnce(true);
+                          android.app.Notification nuvixNotif = nb.build();
+                          if (android.os.Build.VERSION.SDK_INT >= 34) {
+                              startForeground(1001, nuvixNotif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                          } else {
+                              startForeground(1001, nuvixNotif);
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+                  if (true) return;
+              """
+
+              patched_show = 0
+              for m in list(re.finditer(r'(?:private|public|protected)\s+void\s+showNotification\s*\([^)]*\)\s*\{', s))[::-1]:
+                  s = s[:m.end()] + show_guard + s[m.end():]
+                  patched_show += 1
+
+              out = []
+              i = 0
+              n = len(s)
+              prefix = "mNotificationManager.notify("
+              suppressed = 0
+              while i < n:
+                  idx = s.find(prefix, i)
+                  if idx < 0:
+                      out.append(s[i:])
+                      break
+                  open_p = idx + len(prefix) - 1
+                  depth = 1
+                  j = open_p + 1
+                  while j < n and depth > 0:
+                      if s[j] == '(':
+                          depth += 1
+                      elif s[j] == ')':
+                          depth -= 1
+                      j += 1
+                  if depth == 0:
+                      k = j
+                      while k < n and s[k] in ' \t':
+                          k += 1
+                      if k < n and s[k] == ';':
+                          j = k + 1
+                      out.append(s[i:idx] + "/* Nuvix: ics-openvpn notify suppressed */")
+                      suppressed += 1
+                      i = j
+                  else:
+                      out.append(s[i:idx + len(prefix)])
+                      i = idx + len(prefix)
+              s = "".join(out)
+
+              new_brace = s.count("{") - s.count("}")
+              assert orig_brace == new_brace, f"Brace mismatch: {orig_brace} vs {new_brace}"
+              svc.write_text(s, encoding="utf-8")
+              print(f"Patched OpenVPNService.java: showNotification guarded={patched_show}, notify suppressed={suppressed}")
+          PYEOF
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename and stage APK
+        run: |
+          mkdir -p dist
+          VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/Nuvix-VPN-v${VER}.apk"
+          ls -lh dist/
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nuvix-VPN-APK
+          path: dist/Nuvix-VPN-v*.apk
+
+      - name: Create GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Nuvix-VPN-v*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

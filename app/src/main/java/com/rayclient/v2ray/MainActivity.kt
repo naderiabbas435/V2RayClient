@@ -1174,7 +1174,7 @@ fun NuvixApp(
         if (testingIds.contains(target.id)) return
         testingIds = testingIds + target.id
         scope.launch(Dispatchers.IO) {
-            val delayMs = withTimeoutOrNull(7000L) {
+            val delayMs = withTimeoutOrNull(8500L) {
                 try {
                     if (TelegramProxyHelper.isTelegramCapable(target)) {
                         TelegramProxyHelper.measurePing(target)
@@ -1264,7 +1264,7 @@ fun NuvixApp(
                     snapshot.map { cfg ->
                         async {
                             sem.withPermit {
-                                val delayMs = withTimeoutOrNull(3000L) {
+                                val delayMs = withTimeoutOrNull(8000L) {
                                     try {
                                         if (TelegramProxyHelper.isTelegramCapable(cfg)) {
                                             TelegramProxyHelper.measurePing(cfg)
