@@ -139,6 +139,12 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.rayclient.v2ray.vpn.ConnectionQuality
 import com.rayclient.v2ray.vpn.AntiDpiManager
+import com.rayclient.v2ray.ui.CleanIpScannerScreen
+import com.rayclient.v2ray.vpn.CleanIpScanner
+import com.rayclient.v2ray.vpn.SmartBalancerManager
+import com.rayclient.v2ray.vpn.SmartBalancerSettings
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.AutoAwesome
 import com.rayclient.v2ray.vpn.AntiDpiSettings
 import com.rayclient.v2ray.vpn.FragmentPreset
 import androidx.compose.material.icons.rounded.Shield
@@ -760,6 +766,12 @@ fun NuvixApp(
                 stopOtherEnginesExcept(targetEngine)
                 val useSingBox = targetEngine == ResolvedEngine.SINGBOX ||
                     (targetEngine == ResolvedEngine.NPV && SingBoxConfigBuilder.isSingBoxNativeProtocol(config.protocol))
+                val balancerSettings = SmartBalancerManager.getSettings(context)
+                val balancerBuilt = if (!useSingBox && balancerSettings.enabled && SmartBalancerManager.isXrayEligible(config)) {
+                    SmartBalancerManager.buildBalancerJson(context, config, configs, balancerSettings)
+                } else {
+                    null
+                }
                 val payload = if (useSingBox) {
                     try {
                         SingBoxConfigBuilder.build(config)
@@ -767,14 +779,21 @@ fun NuvixApp(
                         Toast.makeText(context, e.message ?: "Failed to build sing-box config", Toast.LENGTH_LONG).show()
                         return
                     }
+                } else if (balancerBuilt != null) {
+                    balancerBuilt.first
                 } else {
                     config.xrayJson
+                }
+                val displayRemark = if (balancerBuilt != null) {
+                    "Auto-Balancer (${balancerBuilt.second} nodes)"
+                } else {
+                    config.remark
                 }
                 runCatching {
                     val intent = Intent(context, V2RayVpnService::class.java).apply {
                         action = V2RayVpnService.ACTION_CONNECT
                         putExtra(V2RayVpnService.EXTRA_XRAY_JSON, payload)
-                        putExtra(V2RayVpnService.EXTRA_REMARK, config.remark)
+                        putExtra(V2RayVpnService.EXTRA_REMARK, displayRemark)
                         putExtra(V2RayVpnService.EXTRA_ENGINE, if (useSingBox) "singbox" else "xray")
                     }
                     ContextCompat.startForegroundService(context, intent)
@@ -1948,11 +1967,13 @@ fun NuvixApp(
                     LaunchedEffect(Unit) {
                         DnsSettingsManager.init(context)
                         AntiDpiManager.init(context)
+                        SmartBalancerManager.init(context)
                         SplitTunnelingManager.init(context)
                         SmartAppConnectManager.init(context)
                     }
                     val dnsState by DnsSettingsManager.settings.collectAsState()
                     val antiDpiState by AntiDpiManager.settings.collectAsState()
+                    val balancerState by SmartBalancerManager.settings.collectAsState()
                     val splitState by SplitTunnelingManager.settings.collectAsState()
                     val smartState by SmartAppConnectManager.settings.collectAsState()
                     val isAnyVpnConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING
@@ -1980,6 +2001,32 @@ fun NuvixApp(
                             onBack = { handleUnifiedBack() },
                             onApplyReconnect = reconnectActiveVpn
                         )
+                        "clean_ip" -> {
+                            val activeCfg = configs.find { it.id == selectedId }
+                            CleanIpScannerScreen(
+                                selectedServerName = activeCfg?.remark,
+                                onApplyToSelected = { cleanIp ->
+                                    if (activeCfg != null) {
+                                        val updated = CleanIpScanner.applyCleanIpToConfig(activeCfg, cleanIp)
+                                        configs = configs.map { if (it.id == activeCfg.id) updated else it }
+                                        repo.saveConfigs(configs)
+                                        Toast.makeText(context, "Updated ${activeCfg.remark} → $cleanIp", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onApplyToAllCdn = { cleanIp ->
+                                    var updatedCount = 0
+                                    configs = configs.map { cfg ->
+                                        if (CleanIpScanner.isCdnCapable(cfg)) {
+                                            updatedCount++
+                                            CleanIpScanner.applyCleanIpToConfig(cfg, cleanIp)
+                                        } else cfg
+                                    }
+                                    repo.saveConfigs(configs)
+                                    Toast.makeText(context, "Updated $updatedCount CDN configs → $cleanIp", Toast.LENGTH_LONG).show()
+                                },
+                                onBack = { handleUnifiedBack() }
+                            )
+                        }
                         "smart_connect" -> {
                             val activeCfg = configs.find { it.id == selectedId }
                             SmartAppConnectScreen(
@@ -1997,6 +2044,12 @@ fun NuvixApp(
                             engineMenuExpanded = engineMenuExpanded,
                             onEngineMenuExpandedChange = { engineMenuExpanded = it },
                             antiDpiSettings = antiDpiState,
+                            smartBalancerSettings = balancerState,
+                            onSmartBalancerChange = { SmartBalancerManager.saveSettings(context, it) },
+                            onOpenCleanIpScanner = {
+                                engineMenuExpanded = false
+                                activeSettingsSubScreen = "clean_ip"
+                            },
                             onAntiDpiChange = { AntiDpiManager.saveSettings(context, it) },
                             dnsSummary = DnsSettingsManager.summaryLabel(dnsState),
                             onOpenDnsSettings = {
@@ -4536,6 +4589,9 @@ fun SettingsScreen(
     engineMenuExpanded: Boolean = false,
     onEngineMenuExpandedChange: (Boolean) -> Unit = {},
     antiDpiSettings: AntiDpiSettings = AntiDpiSettings(),
+    smartBalancerSettings: SmartBalancerSettings = SmartBalancerSettings(),
+    onSmartBalancerChange: (SmartBalancerSettings) -> Unit = {},
+    onOpenCleanIpScanner: () -> Unit = {},
     onAntiDpiChange: (AntiDpiSettings) -> Unit = {},
     dnsSummary: String = "System DNS",
     onOpenDnsSettings: () -> Unit = {},
@@ -4843,6 +4899,157 @@ fun SettingsScreen(
                                             )
                                         }
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cloudflare Clean IP Scanner Entry
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenCleanIpScanner() }
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.Radar,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Cloudflare Clean IP Scanner", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Find fast reachable CDN edge IPs for your ISP",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Smart Balancer (Xray observatory + leastPing) Card
+        var balancerExpanded by remember { mutableStateOf(false) }
+        val balancerArrow by animateFloatAsState(
+            targetValue = if (balancerExpanded) 180f else 0f,
+            label = "balancer_arrow"
+        )
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { balancerExpanded = !balancerExpanded }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Smart Balancer (Auto-Failover)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            SmartBalancerManager.summaryLabel(smartBalancerSettings),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (balancerExpanded) "Collapse" else "Expand",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(balancerArrow)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = balancerExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Enable leastPing Balancer", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    "Bundles top Xray nodes and switches seamlessly when a server drops",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = smartBalancerSettings.enabled,
+                                onCheckedChange = { enabled ->
+                                    onSmartBalancerChange(smartBalancerSettings.copy(enabled = enabled))
+                                }
+                            )
+                        }
+
+                        if (smartBalancerSettings.enabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Max Nodes", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SmartBalancerManager.nodeCountOptions.forEach { count ->
+                                        FilterChip(
+                                            selected = smartBalancerSettings.maxNodes == count,
+                                            onClick = {
+                                                onSmartBalancerChange(smartBalancerSettings.copy(maxNodes = count))
+                                            },
+                                            label = { Text("$count nodes", fontSize = 12.sp) }
+                                        )
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Health Check Interval", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SmartBalancerManager.intervalOptions.forEach { sec ->
+                                        FilterChip(
+                                            selected = smartBalancerSettings.probeIntervalSec == sec,
+                                            onClick = {
+                                                onSmartBalancerChange(smartBalancerSettings.copy(probeIntervalSec = sec))
+                                            },
+                                            label = { Text("${sec}s", fontSize = 12.sp) }
+                                        )
+                                    }
                                 }
                             }
                         }

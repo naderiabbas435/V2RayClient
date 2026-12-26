@@ -104,6 +104,7 @@ object AntiDpiManager {
     }
 
     fun injectIntoXrayJson(rawJson: String, s: AntiDpiSettings): String {
+        if (rawJson.contains("nuvix-auto-balancer")) return rawJson
         if (!s.fragmentEnabled && s.utlsOverride == "auto") return rawJson
         return runCatching {
             val root = JSONObject(rawJson)
