@@ -226,7 +226,8 @@ object XrayCoreManager {
         }
         ensureGeoAssets(context)
 
-        val normalized = normalizeJsonForXray26(configJson)
+        val withAntiDpi = AntiDpiManager.injectIntoXrayJson(configJson, AntiDpiManager.getSettings(context))
+        val normalized = normalizeJsonForXray26(withAntiDpi)
         val cfgFile = File(context.filesDir, "xray-active.json")
         cfgFile.writeText(normalized)
 
@@ -302,7 +303,8 @@ object XrayCoreManager {
         }.getOrElse { return -1L }
 
         // Minimal single-outbound config: NO routing, NO dns, NO geoip/geosite load!
-        val probeJson = buildMinimalProbeJson(normalizeJsonForXray26(xrayJson), localPort) ?: return -1L
+        val withAntiDpi = AntiDpiManager.injectIntoXrayJson(xrayJson, AntiDpiManager.getSettings(context))
+        val probeJson = buildMinimalProbeJson(normalizeJsonForXray26(withAntiDpi), localPort) ?: return -1L
         val tempFile = File(context.cacheDir, "xray-ping-${UUID.randomUUID()}.json")
         var proc: Process? = null
         return try {
@@ -354,15 +356,44 @@ object XrayCoreManager {
         val src = JSONObject(normalizedJson)
         val outbounds = src.optJSONArray("outbounds") ?: return null
         var proxyOutbound: JSONObject? = null
+        val byTag = HashMap<String, JSONObject>()
         for (i in 0 until outbounds.length()) {
             val ob = outbounds.optJSONObject(i) ?: continue
+            val tag = ob.optString("tag", "")
+            if (tag.isNotBlank()) byTag[tag] = ob
             val proto = ob.optString("protocol", "").lowercase()
-            if (proto !in listOf("freedom", "blackhole", "dns")) {
+            if (proxyOutbound == null && proto !in listOf("freedom", "blackhole", "dns")) {
                 proxyOutbound = ob
-                break
             }
         }
         val selected = proxyOutbound ?: outbounds.optJSONObject(0) ?: return null
+        val keptOutbounds = JSONArray().put(selected)
+        val addedTags = HashSet<String>()
+        selected.optString("tag", "").takeIf { it.isNotBlank() }?.let { addedTags.add(it) }
+
+        // Preserve chained dialerProxy outbounds (such as TLS Fragment freedom outbound)
+        var cursor: JSONObject? = selected
+        var depth = 0
+        while (cursor != null && depth < 4) {
+            val dialerTag = cursor.optJSONObject("streamSettings")
+                ?.optJSONObject("sockopt")
+                ?.optString("dialerProxy", "")
+                ?.trim()
+                .orEmpty()
+            if (dialerTag.isNotBlank() && !addedTags.contains(dialerTag)) {
+                val target = byTag[dialerTag]
+                if (target != null) {
+                    keptOutbounds.put(target)
+                    addedTags.add(dialerTag)
+                    cursor = target
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+            depth++
+        }
 
         val socksInbound = JSONObject().apply {
             put("tag", "probe-in")
@@ -377,7 +408,7 @@ object XrayCoreManager {
         JSONObject().apply {
             put("log", JSONObject().put("loglevel", "none"))
             put("inbounds", JSONArray().put(socksInbound))
-            put("outbounds", JSONArray().put(selected))
+            put("outbounds", keptOutbounds)
         }.toString()
     }.getOrNull()
 

@@ -138,6 +138,10 @@ import com.rayclient.v2ray.ui.QrCodeHelper
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.rayclient.v2ray.vpn.ConnectionQuality
+import com.rayclient.v2ray.vpn.AntiDpiManager
+import com.rayclient.v2ray.vpn.AntiDpiSettings
+import com.rayclient.v2ray.vpn.FragmentPreset
+import androidx.compose.material.icons.rounded.Shield
 import com.rayclient.v2ray.vpn.EngineResolution
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -1943,10 +1947,12 @@ fun NuvixApp(
                 NavTab.SETTINGS -> {
                     LaunchedEffect(Unit) {
                         DnsSettingsManager.init(context)
+                        AntiDpiManager.init(context)
                         SplitTunnelingManager.init(context)
                         SmartAppConnectManager.init(context)
                     }
                     val dnsState by DnsSettingsManager.settings.collectAsState()
+                    val antiDpiState by AntiDpiManager.settings.collectAsState()
                     val splitState by SplitTunnelingManager.settings.collectAsState()
                     val smartState by SmartAppConnectManager.settings.collectAsState()
                     val isAnyVpnConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING
@@ -1990,6 +1996,8 @@ fun NuvixApp(
                             },
                             engineMenuExpanded = engineMenuExpanded,
                             onEngineMenuExpandedChange = { engineMenuExpanded = it },
+                            antiDpiSettings = antiDpiState,
+                            onAntiDpiChange = { AntiDpiManager.saveSettings(context, it) },
                             dnsSummary = DnsSettingsManager.summaryLabel(dnsState),
                             onOpenDnsSettings = {
                                 engineMenuExpanded = false
@@ -4527,6 +4535,8 @@ fun SettingsScreen(
     onEngineModeChange: (EngineMode) -> Unit,
     engineMenuExpanded: Boolean = false,
     onEngineMenuExpandedChange: (Boolean) -> Unit = {},
+    antiDpiSettings: AntiDpiSettings = AntiDpiSettings(),
+    onAntiDpiChange: (AntiDpiSettings) -> Unit = {},
     dnsSummary: String = "System DNS",
     onOpenDnsSettings: () -> Unit = {},
     splitSummary: String = "Disabled",
@@ -4671,6 +4681,168 @@ fun SettingsScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Anti-DPI & Bypass Card
+        var antiDpiExpanded by remember { mutableStateOf(false) }
+        val antiDpiArrow by animateFloatAsState(
+            targetValue = if (antiDpiExpanded) 180f else 0f,
+            label = "antidpi_arrow"
+        )
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { antiDpiExpanded = !antiDpiExpanded }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Anti-DPI & Bypass", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            AntiDpiManager.summaryLabel(antiDpiSettings),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (antiDpiExpanded) "Collapse" else "Expand",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(antiDpiArrow)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = antiDpiExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("TLS Fragment", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    "Splits TLS ClientHello on standard TLS configs to bypass SNI DPI",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = antiDpiSettings.fragmentEnabled,
+                                onCheckedChange = { enabled ->
+                                    onAntiDpiChange(antiDpiSettings.copy(fragmentEnabled = enabled))
+                                }
+                            )
+                        }
+
+                        if (antiDpiSettings.fragmentEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FragmentPreset.entries.forEach { preset ->
+                                    val selected = antiDpiSettings.fragmentPreset == preset
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            onAntiDpiChange(
+                                                if (preset == FragmentPreset.CUSTOM) {
+                                                    antiDpiSettings.copy(fragmentPreset = preset)
+                                                } else {
+                                                    antiDpiSettings.copy(
+                                                        fragmentPreset = preset,
+                                                        fragmentPackets = preset.packets,
+                                                        fragmentLength = preset.length,
+                                                        fragmentInterval = preset.interval
+                                                    )
+                                                }
+                                            )
+                                        },
+                                        label = { Text(preset.label, fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+                            if (antiDpiSettings.fragmentPreset == FragmentPreset.CUSTOM) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = antiDpiSettings.fragmentLength,
+                                        onValueChange = { v ->
+                                            onAntiDpiChange(antiDpiSettings.copy(fragmentLength = v))
+                                        },
+                                        label = { Text("Length", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = antiDpiSettings.fragmentInterval,
+                                        onValueChange = { v ->
+                                            onAntiDpiChange(antiDpiSettings.copy(fragmentInterval = v))
+                                        },
+                                        label = { Text("Interval (ms)", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("uTLS Fingerprint", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AntiDpiManager.utlsOptions.forEach { fp ->
+                                    val selected = antiDpiSettings.utlsOverride == fp
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            onAntiDpiChange(antiDpiSettings.copy(utlsOverride = fp))
+                                        },
+                                        label = {
+                                            Text(
+                                                fp.replaceFirstChar { it.uppercase() },
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    )
                                 }
                             }
                         }
